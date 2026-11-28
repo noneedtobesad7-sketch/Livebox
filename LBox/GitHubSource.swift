@@ -452,6 +452,9 @@ final class GitHubSourceCenter: ObservableObject {
     private var lastInstalledApps: [LocalApp] = []
     private var lastStoreApps: [AppItem] = []
 
+    /// Set when GitHub answers 403/rate-limited; checks pause until it expires.
+    private var rateLimitedUntil: Date?
+
     private let cacheLifetime: TimeInterval = 600
     private let discoveryCooldown: TimeInterval = 3600
 
@@ -500,9 +503,19 @@ final class GitHubSourceCenter: ObservableObject {
         }
 
         var newUpdates: [String: GitHubUpdateInfo] = [:]
+        var failedBundles = Set<String>()
         var pending: [SourceCandidate] = []
         var debug: [String: String] = [:]
         var linked = 0
+
+        // Unauthenticated GitHub allows 60 requests/hour and one refresh costs one request per
+        // bound app. While rate limited, keep the previous state instead of declaring everything
+        // up to date.
+        if let until = rateLimitedUntil, until > Date() {
+            Logger.shared.log("GitHub refresh skipped: rate limited until \(until)")
+            isRefreshing = false
+            return
+        }
 
         for app in installedApps {
             let bundleID = app.bundleID
@@ -546,6 +559,7 @@ final class GitHubSourceCenter: ObservableObject {
             // 3. Confirmed: check updates.
             linked += 1
             let list = await releases(for: bound.ref)
+            if list.isEmpty, lastError != nil { failedBundles.insert(bundleID) }
             let usable = list.filter { !$0.draft && $0.ipaAsset(matching: app.name) != nil }
 
             if let newest = usable.max(by: { VersionText.isNewer($1.version, than: $0.version) }),
@@ -631,6 +645,13 @@ final class GitHubSourceCenter: ObservableObject {
             Logger.shared.error("GitHub refresh failed: \(error)")
         }
         Logger.shared.log("GitHub refresh: \(linked) bound, \(newUpdates.count) with updates, \(pending.count) candidates")
+        // A failed request must not read as "no update": keep what we knew before.
+        for bundleID in failedBundles {
+            if let previous = updates[bundleID] { newUpdates[bundleID] = previous }
+        }
+        if !failedBundles.isEmpty {
+            Logger.shared.warn("GitHub refresh: \(failedBundles.count) app(s) kept their previous state after an error")
+        }
         pending.sort { $0.appName.localizedCaseInsensitiveCompare($1.appName) == .orderedAscending }
         updates = newUpdates
         candidates = pending
@@ -747,6 +768,10 @@ final class GitHubSourceCenter: ObservableObject {
             if lastError != nil { lastError = nil }
             return list
         } catch {
+            if case GitHubAPIError.rateLimited = error {
+                rateLimitedUntil = Date().addingTimeInterval(900)
+                Logger.shared.error("GitHub API rate limited, pausing checks for 15 minutes")
+            }
             let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             if lastError != message { lastError = message }
             return releaseCache[key]?.releases ?? []
