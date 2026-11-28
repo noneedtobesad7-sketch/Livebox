@@ -489,12 +489,38 @@ struct InstalledAppItem: View {
             } label: {
                 Label("Re-confirm Update Source", systemImage: "arrow.triangle.2.circlepath")
             }
+            // Rollback entries stay visible: greyed out instead of disappearing.
             if let retained = downloadManager.retainedBackup(for: app.bundleID) {
                 Button {
                     downloadManager.restoreRetainedBackup(retained)
                 } label: {
-                    Label("Rollback to \(retained.version ?? "previous")", systemImage: "arrow.uturn.backward")
+                    Label(L10n.t("回退到 \(retained.version ?? "上一版")", "Rollback to \(retained.version ?? "previous")"),
+                          systemImage: "arrow.uturn.backward")
                 }
+            } else {
+                Button {} label: {
+                    Label(L10n.t("无可回退的 ipa", "No .ipa backup"), systemImage: "arrow.uturn.backward")
+                }
+                .disabled(true)
+            }
+            if let snapshot = downloadManager.snapshots(for: app).first {
+                Button {
+                    do {
+                        try downloadManager.restoreSnapshot(snapshot)
+                    } catch {
+                        NotificationManager.shared.show(
+                            title: L10n.t("回退失败", "Rollback failed"),
+                            message: error.localizedDescription,
+                            type: .error)
+                    }
+                } label: {
+                    Label(L10n.t("回退到完整快照", "Rollback to full snapshot"), systemImage: "clock.arrow.circlepath")
+                }
+            } else {
+                Button {} label: {
+                    Label(L10n.t("无可回退的完整快照", "No full snapshot"), systemImage: "clock.arrow.circlepath")
+                }
+                .disabled(true)
             }
             Button(L10n.t("文件：\(app.url.lastPathComponent)", "File: \(app.url.lastPathComponent)")) {}.disabled(true)
             #if DEBUG
