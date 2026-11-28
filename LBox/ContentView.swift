@@ -752,7 +752,6 @@ struct DirectDownloadView: View {
                     }
                 } footer: {
                     Text(footerSummary)
-                                "Loc: \(fileScope == .downloads ? "ipa_downloads" : "ipa_backups")"))
                 }
             }
             .navigationTitle(Text(L10n.t("下载管理", "Download Manager")))

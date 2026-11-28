@@ -913,7 +913,6 @@ class DownloadManager: NSObject, ObservableObject {
         }
         Logger.shared.log("Migration: moved \(moved.count) snapshot(s) to ipa_fullsnapshots")
     }
-    }
 
     /// 2.0.2 kept two separate bookmarks. Fold the old download folder (or the backup folder)
     /// into a single root so upgrades keep working without asking again.
