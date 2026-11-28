@@ -573,13 +573,18 @@ final class GitHubSourceCenter: ObservableObject {
             }
             let current = installedVersion
             let numericCurrent = VersionText.isNumeric(current)
-            let installedDate = InstalledReleaseStore.shared.date(for: bundleID)
+            let installedDate = InstalledReleaseStore.shared.date(for: bundleID) ?? Self.bundleInstallDate(app.url)
 
             // Numbers are comparable; a tag like `nightly` or `build-42` is not, and comparing the
             // strings would always report it as newer. For those the release date is the only signal.
             func shouldTake(_ release: GitHubRelease) -> Bool {
                 if numericCurrent && VersionText.isNumeric(release.version) {
                     return VersionText.isNewer(release.version, than: current)
+                }
+                // A non-numeric tag on a repo that also publishes real versions (e.g. HGhubX's
+                // "test-pre" pointing at an older ipa) must not win over a newer numeric release.
+                if numericCurrent && usable.contains(where: { VersionText.isNumeric($0.version) }) {
+                    return false
                 }
                 if let releaseDate = release.publishedDate {
                     guard let installedDate else { return true }
@@ -679,6 +684,12 @@ final class GitHubSourceCenter: ObservableObject {
             isPrerelease: latest.prerelease,
             assetName: asset?.name
         ))
+    }
+
+    /// Fallback "when was this build installed": the bundle's Info.plist modification date.
+    private static func bundleInstallDate(_ appURL: URL) -> Date? {
+        let plist = appURL.appendingPathComponent("Info.plist")
+        return (try? FileManager.default.attributesOfItem(atPath: plist.path)[.modificationDate]) as? Date
     }
 
     /// Binds a repository typed in by the user. Confirmed immediately.

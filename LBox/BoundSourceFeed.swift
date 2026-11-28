@@ -60,7 +60,11 @@ enum BoundSourceFeed {
             let appName = installedApps.first(where: { $0.bundleID == bundleID })?.name
             let list = await releases(for: bound.ref)
             let usable = list.filter { !$0.draft && (includePrereleases || !$0.prerelease) && $0.ipaAsset(matching: appName) != nil }
-            guard let latest = usable.max(by: { VersionText.isNewer($1.version, than: $0.version) }),
+            // Prefer real version numbers: a repo can keep a non-numeric tag ("test-pre",
+            // "nightly") whose asset is older than its latest numbered release.
+            let numeric = usable.filter { VersionText.isNumeric($0.version) }
+            let pool = numeric.isEmpty ? usable : numeric
+            guard let latest = pool.max(by: { VersionText.isNewer($1.version, than: $0.version) }),
                   let asset = latest.ipaAsset(matching: appName) else { continue }
 
             var entry: [String: Any] = [

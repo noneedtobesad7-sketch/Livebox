@@ -19,7 +19,8 @@ struct ContentView: View {
     // Automatic update checking
     @AppStorage("kAutoCheckUpdates") private var autoCheckUpdates = true
     /// Seconds between automatic update checks; 0 = manual only.
-    @AppStorage("kUpdateCheckSeconds") private var updateCheckSeconds = 900
+    @AppStorage("kUpdateCheckSeconds") private var updateCheckSeconds = 28800
+    @AppStorage("kUpdateCheckSeconds2") private var updateCheckSeconds2 = 28800
     @AppStorage("kSkipAutoCheckWithoutToken") private var skipAutoCheckWithoutToken = false
     // Language: "system" | "zh-Hans" | "en"
     @AppStorage("kAppLanguage") private var appLanguage = "system"
@@ -198,13 +199,13 @@ struct ContentView: View {
         guard !viewModel.isLoading else { return }
 
         // Store sources are only re-downloaded every N days (Settings -> 源更新频率).
-        if SourceRefresh.shouldRefresh() {
+        if SourceRefresh.shouldRefresh(interval: TimeInterval(updateCheckSeconds)) {
             SourceRefresh.markFetched()
             await viewModel.fetchAllRepos()
         }
 
         // Frequency comes from Settings; 0 means "manual only".
-        guard updateCheckSeconds > 0 else { return }
+        guard updateCheckSeconds2 > 0 else { return }
         if skipAutoCheckWithoutToken {
             let token = (UserDefaults.standard.string(forKey: "kGitHubToken") ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -213,7 +214,7 @@ struct ContentView: View {
                 return
             }
         }
-        guard Date().timeIntervalSince(lastAutoUpdateCheck) > TimeInterval(updateCheckSeconds) else { return }
+        guard Date().timeIntervalSince(lastAutoUpdateCheck) > TimeInterval(updateCheckSeconds2) else { return }
         lastAutoUpdateCheck = Date()
         viewModel.checkForUpdates(installedApps: downloadManager.installedApps)
         await GitHubSourceCenter.shared.refresh(
@@ -566,6 +567,7 @@ struct DirectDownloadView: View {
     @State private var installBlocked = false
     @State private var installProblem: String? = nil
     @State private var fileScope: FileScope = .downloads
+    @State private var showAllFiles = false
 
     private func stagedShareCopy(_ file: URL) -> URL {
         let fm = FileManager.default
@@ -629,8 +631,34 @@ struct DirectDownloadView: View {
         return candidate
     }
 
+    /// "Loc: ipa_downloads · 12 files · 1.2 GB" for the active tab.
+    private var footerSummary: String {
+        let folder = fileScope == .downloads ? "ipa_downloads"
+            : (fileScope == .backups ? "ipa_backups" : "ipa_fullsnapshots")
+        let bytes: Int64
+        switch fileScope {
+        case .downloads: bytes = downloadManager.downloadsSizeBytes
+        case .backups: bytes = downloadManager.snapshotsSizeBytes
+        case .snapshots: bytes = downloadManager.snapshotsSizeBytes
+        }
+        let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        let label = fileScope == .snapshots
+            ? L10n.t("\(activeFiles.count) 个快照", "\(activeFiles.count) snapshots")
+            : L10n.t("\(activeFiles.count) 项", "\(activeFiles.count) items")
+        return L10n.t("位置：\(folder) · \(label) · \(size)",
+                      "Loc: \(folder) · \(label) · \(size)")
+    }
+
     private var activeFiles: [URL] {
-        fileScope == .downloads ? downloadManager.downloadFiles : downloadManager.backupFiles
+        switch fileScope {
+        case .downloads: return downloadManager.downloadFiles
+        case .backups: return downloadManager.backupFiles
+        case .snapshots: return downloadManager.snapshotFolders()
+        }
+    }
+
+    private var visibleFiles: [URL] {
+        showAllFiles ? activeFiles : Array(activeFiles.prefix(3))
     }
     var body: some View {
         NavigationStack {
@@ -679,11 +707,12 @@ struct DirectDownloadView: View {
                     Picker("", selection: $fileScope) {
                         Text(L10n.t("下载目录", "Downloads")).tag(FileScope.downloads)
                         Text(L10n.t("IPA 备份", "IPA backups")).tag(FileScope.backups)
+                        Text(L10n.t("完整快照", "Snapshots")).tag(FileScope.snapshots)
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
 
-                    ForEach(activeFiles, id: \.self) { file in
+                    ForEach(visibleFiles, id: \.self) { file in
                         FileRow(localURL: file, onRename: {
                             renamingFile = file
                             newFileName = file.lastPathComponent
@@ -704,16 +733,25 @@ struct DirectDownloadView: View {
                     }
                     .onDelete { idx in idx.forEach { downloadManager.deleteFile(activeFiles[$0]) } }
 
+                    if activeFiles.count > 3 {
+                        Button(showAllFiles ? L10n.t("只看最新 3 项", "Show newest 3 only")
+                                            : L10n.t("显示全部（\(activeFiles.count)）", "Show all (\(activeFiles.count))")) {
+                            showAllFiles.toggle()
+                        }
+                    }
                     if !activeFiles.isEmpty {
                         Button(role: .destructive) {
-                            if fileScope == .downloads { downloadManager.clearDownloads() }
-                            else { downloadManager.clearBackups() }
+                            switch fileScope {
+                            case .downloads: downloadManager.clearDownloads()
+                            case .backups: downloadManager.clearBackups()
+                            case .snapshots: downloadManager.clearSnapshots()
+                            }
                         } label: {
-                            Text(L10n.t("清空当前列表", "Clear this list"))
+                            Text(L10n.t("清空当前目录", "Clear this folder"))
                         }
                     }
                 } footer: {
-                    Text(L10n.t("位置：\(fileScope == .downloads ? "ipa_downloads" : "ipa_backups")",
+                    Text(footerSummary)
                                 "Loc: \(fileScope == .downloads ? "ipa_downloads" : "ipa_backups")"))
                 }
             }
@@ -881,7 +919,7 @@ struct DownloadHistoryRow: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 HStack(spacing: 4) {
-                    Text(record.date, style: .time)
+                    Text(DownloadHistoryRow.stamp.string(from: record.date))
                     if fileWasDeleted {
                         Text(L10n.t("文件已删除", "File deleted"))
                             .foregroundColor(.orange)
@@ -916,6 +954,12 @@ struct DownloadHistoryRow: View {
         let path = downloadManager.currentDownloadFolder.appendingPathComponent(record.fileName).path
         return !FileManager.default.fileExists(atPath: path)
     }
+
+    static let stamp: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM-dd HH:mm"
+        return formatter
+    }()
 
     private var iconName: String {
         switch record.state {
@@ -993,7 +1037,8 @@ struct FileRow: View {
 
 struct SettingsView: View {
     @AppStorage("kSourceRefreshDays") private var sourceRefreshDays: Int = 1
-    @AppStorage("kUpdateCheckSeconds") private var updateCheckSeconds = 900
+    @AppStorage("kUpdateCheckSeconds") private var updateCheckSeconds = 28800
+    @AppStorage("kUpdateCheckSeconds2") private var updateCheckSeconds2 = 28800
     @AppStorage("kSkipAutoCheckWithoutToken") private var skipAutoCheckWithoutToken = false
     @AppStorage("kLoggingEnabled") private var loggingEnabled = true
     @AppStorage("kBackupAppBeforeUpdate") private var backupAppBeforeUpdate = false
@@ -1036,6 +1081,7 @@ struct SettingsView: View {
             List {
                 appearanceSection
                 directoriesSection
+        runtimeSection
                 storeSection
                 updatesSection
                 githubSourcesSection
@@ -1113,57 +1159,52 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var directoriesSection: some View {
-                Section(L10n.t("存储与目录", "Storage")) {
-                    HStack {
-                        Text("LiveContainer")
-                        Spacer()
-                        if dm.customLiveContainerFolder != nil {
-                            Button("Default") { dm.clearCustomFolder(forApps: true) }.buttonStyle(.bordered)
-                        }
-                        Button("Select") {
-                            isPickingLiveContainer = true
-                            pickingRootFolder = false
-                            showFolderImporter = true
-                        }
-                    }
-                    HStack {
-                        Text(L10n.t("存储根目录", "Storage root"))
-                        Spacer()
-                        if dm.customRootFolder != nil {
-                            Button("Default") { dm.clearRootFolder() }.buttonStyle(.bordered)
-                        }
-                        Button("Select") {
-                            isPickingLiveContainer = false
-                            pickingRootFolder = true
-                            showFolderImporter = true
-                        }
-                    }
-                    Text(L10n.t("下载：\(dm.storageRootDisplayName)/ipa_downloads", "Downloads: \(dm.storageRootDisplayName)/ipa_downloads"))
-                        .font(.caption).foregroundColor(.secondary)
-                    Text(L10n.t("备份：\(dm.storageRootDisplayName)/ipa_backups", "Backups: \(dm.storageRootDisplayName)/ipa_backups"))
-                        .font(.caption).foregroundColor(.secondary)
-                    HStack {
-                        Text(L10n.t("占用", "Size"))
-                        Spacer()
-                        Text("\(ByteCountFormatter.string(fromByteCount: dm.downloadsSizeBytes, countStyle: .file)) + \(ByteCountFormatter.string(fromByteCount: dm.backupsSizeBytes, countStyle: .file))")
-                            .foregroundColor(.secondary)
-                    }
-                    HStack {
-                        Text(L10n.t("多任务启动状态", "Multitask status"))
-                        Spacer()
-                        Text(LCEnvironment.canInstallInPlace
-                             ? L10n.t("已启用", "Enabled")
-                             : L10n.t("未启用", "Disabled"))
-                            .foregroundColor(LCEnvironment.canInstallInPlace ? .green : .secondary)
-                    }
-                    Text(LCEnvironment.canInstallInPlace
-                         ? L10n.t("当前以多任务运行，可以直接安装和更新。", "Running in multitask: installs and updates work directly.")
-                         : L10n.t("在 LiveContainer 里长按 Livebox 选「多任务」；或打开 设置 › Multitask › Auto Launch in Multitask Mode。",
-                                  "Long-press Livebox in LiveContainer and choose Multitask, or enable Auto Launch in Multitask Mode."))
-                        .font(.caption).foregroundColor(.secondary)
+        Section(L10n.t("选择目录", "Folders")) {
+            HStack {
+                Text("LiveContainer")
+                Spacer()
+                if dm.customLiveContainerFolder != nil {
+                    Button("Default") { dm.clearCustomFolder(forApps: true) }.buttonStyle(.bordered)
                 }
+                Button("Select") {
+                    isPickingLiveContainer = true
+                    pickingRootFolder = false
+                    showFolderImporter = true
+                }
+            }
+            HStack {
+                Text(L10n.t("存储根目录", "Storage root"))
+                Spacer()
+                if dm.customRootFolder != nil {
+                    Button("Default") { dm.clearRootFolder() }.buttonStyle(.bordered)
+                }
+                Button("Select") {
+                    isPickingLiveContainer = false
+                    pickingRootFolder = true
+                    showFolderImporter = true
+                }
+            }
+            Text(L10n.t("下载：\(dm.storageRootDisplayName)/ipa_downloads", "Downloads: \(dm.storageRootDisplayName)/ipa_downloads"))
+                .font(.caption).foregroundColor(.secondary)
+            Text(L10n.t("备份：\(dm.storageRootDisplayName)/ipa_backups", "Backups: \(dm.storageRootDisplayName)/ipa_backups"))
+                .font(.caption).foregroundColor(.secondary)
+            Text(L10n.t("完整快照：\(dm.storageRootDisplayName)/ipa_fullsnapshots", "Snapshots: \(dm.storageRootDisplayName)/ipa_fullsnapshots"))
+                .font(.caption).foregroundColor(.secondary)
+        }
     }
 
+    @ViewBuilder private var runtimeSection: some View {
+        Section(L10n.t("Livebox 运行状态", "Livebox status")) {
+            HStack {
+                Text(L10n.t("多任务启动状态", "Multitask status"))
+                Spacer()
+                Text(LCEnvironment.canInstallInPlace
+                     ? L10n.t("已启用", "Enabled")
+                     : L10n.t("未启用", "Disabled"))
+                    .foregroundColor(LCEnvironment.canInstallInPlace ? .green : .secondary)
+            }
+        }
+    }
 
     @ViewBuilder private var storeSection: some View {
         Section(L10n.t("商店", "Store")) {
@@ -1200,7 +1241,7 @@ struct SettingsView: View {
     @ViewBuilder private var updatesSection: some View {
         Section(L10n.t("应用更新", "App updates")) {
             Toggle(L10n.t("自动检查更新", "Check for updates automatically"), isOn: $autoCheckUpdates)
-            Picker(L10n.t("自动检查频率", "Check frequency"), selection: $updateCheckSeconds) {
+            Picker(L10n.t("自动检查频率", "Check frequency"), selection: $updateCheckSeconds2) {
                 Text(L10n.t("每 8 小时", "Every 8 hours")).tag(28800)
                 Text(L10n.t("每 16 小时", "Every 16 hours")).tag(57600)
                 Text(L10n.t("每 24 小时", "Every 24 hours")).tag(86400)
@@ -1241,12 +1282,6 @@ struct SettingsView: View {
             Text(L10n.t("完整快照同时复制 .app 和数据容器；数据只对在 LiveContainer 里运行过、有数据容器的 App 生效。",
                         "A full snapshot copies the .app and its data container; data exists only for apps that have run inside LiveContainer."))
                 .font(.caption).foregroundColor(.secondary)
-            HStack {
-                Text(L10n.t("完整快照目录", "Snapshot folder"))
-                Spacer()
-                Text(dm.fullSnapshotDirectory.lastPathComponent)
-                    .foregroundColor(.secondary)
-            }
         }
     }
 
@@ -1753,4 +1788,5 @@ struct BindingImportSheet: View {
 enum FileScope: Hashable {
     case downloads
     case backups
+    case snapshots
 }

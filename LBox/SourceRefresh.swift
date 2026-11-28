@@ -1,26 +1,18 @@
 import Foundation
 
-/// Controls how often the store re-downloads its repository JSON.
-///
-/// Before this, every launch ran `fetchAllRepos()` through the 15-minute auto-check, so opening
-/// the store always pulled every source again. The interval is now a user setting (1–3 days).
+/// How often the store re-downloads its repository JSON (the "自动刷新频率" setting).
 enum SourceRefresh {
-    static let daysKey = "kSourceRefreshDays"
     static let lastFetchKey = "kSourceLastFetchDate"
-
-    /// 1…3 days, defaulting to 1.
-    static var days: Int {
-        let stored = UserDefaults.standard.integer(forKey: daysKey)
-        return (1...3).contains(stored) ? stored : 1
-    }
+    static let defaultInterval: TimeInterval = 8 * 3600
 
     static var lastFetch: Date? {
         UserDefaults.standard.object(forKey: lastFetchKey) as? Date
     }
 
-    static func shouldRefresh(now: Date = Date()) -> Bool {
+    static func shouldRefresh(interval: TimeInterval, now: Date = Date()) -> Bool {
+        guard interval > 0 else { return false }
         guard let last = lastFetch else { return true }
-        return now.timeIntervalSince(last) >= Double(days) * 24 * 3600
+        return now.timeIntervalSince(last) >= interval
     }
 
     static func markFetched(_ date: Date = Date()) {

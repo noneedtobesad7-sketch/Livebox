@@ -227,6 +227,7 @@ class DownloadManager: NSObject, ObservableObject {
     @Published var downloadsSizeBytes: Int64 = 0
     /// Same for the backup folder.
     @Published var backupsSizeBytes: Int64 = 0
+    @Published var snapshotsSizeBytes: Int64 = 0
     /// Files shown in the Downloads tab (split by folder so "clear" can be scoped).
     @Published var downloadFiles: [URL] = []
     @Published var backupFiles: [URL] = []
@@ -879,6 +880,39 @@ class DownloadManager: NSObject, ObservableObject {
             adoptLegacyFolderAsRoot()
         }
         ensureStorageSubfolders()
+        migrateOldSnapshots()
+    }
+
+    /// 2.0.x kept full snapshots as `ipa_backups/<UUID>/`; they now live in `ipa_fullsnapshots/`.
+    private func migrateOldSnapshots() {
+        let fm = FileManager.default
+        guard let items = try? fm.contentsOfDirectory(at: backupDirectory,
+                                                      includingPropertiesForKeys: [.isDirectoryKey]) else { return }
+        var moved: [String: String] = [:]
+        for item in items {
+            guard (try? item.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else { continue }
+            let destination = fullSnapshotDirectory.appendingPathComponent(item.lastPathComponent, isDirectory: true)
+            guard !fm.fileExists(atPath: destination.path) else { continue }
+            if (try? fm.moveItem(at: item, to: destination)) != nil {
+                moved[item.path] = destination.path
+            }
+        }
+        guard !moved.isEmpty else { return }
+        // Retained backups are `let` value types, so rewrite their JSON paths in place.
+        if let data = UserDefaults.standard.data(forKey: kRetainedBackupsKey),
+           var array = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] {
+            for index in array.indices {
+                if let path = array[index]["backupPath"] as? String, let newPath = moved[path] {
+                    array[index]["backupPath"] = newPath
+                }
+            }
+            if let updated = try? JSONSerialization.data(withJSONObject: array) {
+                UserDefaults.standard.set(updated, forKey: kRetainedBackupsKey)
+                loadPendingBackups()
+            }
+        }
+        Logger.shared.log("Migration: moved \(moved.count) snapshot(s) to ipa_fullsnapshots")
+    }
     }
 
     /// 2.0.2 kept two separate bookmarks. Fold the old download folder (or the backup folder)
@@ -1200,6 +1234,7 @@ class DownloadManager: NSObject, ObservableObject {
         self.downloadFiles = downloads
         self.backupFiles = listFiles(in: backupDirectory)
         self.backupsSizeBytes = folderSize(backupDirectory)
+        self.snapshotsSizeBytes = folderSize(fullSnapshotDirectory)
     }
 
     private func listFiles(in folder: URL) -> [URL] {
@@ -1549,6 +1584,33 @@ class DownloadManager: NSObject, ObservableObject {
             let r = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
             return l > r
         }
+    }
+
+    /// Every full snapshot folder, newest first (used by the download manager tab).
+    func snapshotFolders() -> [URL] {
+        let fm = FileManager.default
+        let items = (try? fm.contentsOfDirectory(at: fullSnapshotDirectory,
+                                                includingPropertiesForKeys: [.contentModificationDateKey, .isDirectoryKey])) ?? []
+        return items.filter {
+            (try? $0.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
+        }.sorted {
+            let l = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+            let r = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+            return l > r
+        }
+    }
+
+    func deleteSnapshot(_ folder: URL) {
+        try? FileManager.default.removeItem(at: folder)
+        retainedBackups.removeAll { $0.backupPath == folder.path }
+        refreshFileList()
+        Logger.shared.log("Snapshot deleted: \(folder.lastPathComponent)")
+    }
+
+    func clearSnapshots() {
+        for folder in snapshotFolders() { try? FileManager.default.removeItem(at: folder) }
+        retainedBackups.removeAll()
+        refreshFileList()
     }
 
     func ipaBackups(for app: LocalApp) -> [URL] {
