@@ -8,6 +8,11 @@ import Foundation
 /// entry disappears on the next sync.
 @MainActor
 enum BoundSourceFeed {
+    /// Shop and app list must agree with "检查更新包含预发行版".
+    private static var includePrereleases: Bool {
+        UserDefaults.standard.object(forKey: "kIncludePrereleaseUpdates") as? Bool ?? true
+    }
+
     static let identifier = "livebox.bound"
 
     static var displayName: String {
