@@ -1013,9 +1013,15 @@ class AppStoreViewModel: ObservableObject {
         updateRepoStatus(id: id, status: .loading)
         
         do {
-            var request = URLRequest(url: url)
-            request.cachePolicy = .reloadIgnoringLocalCacheData
-            let (data, _) = try await URLSession.shared.data(for: request)
+            let data: Data
+            if url.isFileURL {
+                // `URLSession` refuses file URLs; "my bindings" is exactly that.
+                data = try Data(contentsOf: url)
+            } else {
+                var request = URLRequest(url: url)
+                request.cachePolicy = .reloadIgnoringLocalCacheData
+                (data, _) = try await URLSession.shared.data(for: request)
+            }
             
             // Offload decoding to background thread
             let (decoded, apps) = try await Task.detached {
@@ -1033,7 +1039,11 @@ class AppStoreViewModel: ObservableObject {
             updateNode(updatedRepo)
         } catch {
             print("Failed to fetch \(url): \(error)")
-            var failed = repo; failed.isEnabled = false; failed.fetchStatus = .error(error.localizedDescription)
+            // A failed local file read must not disable the source: it would vanish from the store
+            // entirely (getEnabledLeafRepos filters disabled nodes) until the user turns it back on.
+            var failed = repo
+            if !url.isFileURL { failed.isEnabled = false }
+            failed.fetchStatus = .error(error.localizedDescription)
             updateNode(failed)
         }
         

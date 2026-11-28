@@ -47,6 +47,9 @@ struct ContentView: View {
         // Livebox stays active, so didBecomeActive is the second trigger.
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             if downloadManager.isWaitingForExternalInstall { downloadManager.resumeAfterExternalInstall() }
+            // Multi-task installs do not always change scenePhase, so the hand-off leftovers are
+            // cleaned here as well instead of only on resume.
+            downloadManager.cleanupHandOffCopies(maxAge: 0)
         }
             
             // Watch pendingInstallation to trigger local alert state
@@ -648,8 +651,8 @@ struct DirectDownloadView: View {
 
                 Section {
                     Picker("", selection: $fileScope) {
-                        Text(L10n.t("下载文件", "Downloads")).tag(FileScope.downloads)
-                        Text(L10n.t("备份文件", "Backups")).tag(FileScope.backups)
+                        Text(L10n.t("下载目录", "Downloads")).tag(FileScope.downloads)
+                        Text(L10n.t("IPA 备份", "IPA backups")).tag(FileScope.backups)
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
@@ -1009,7 +1012,6 @@ struct SettingsView: View {
                 directoriesSection
                 storeSection
                 updatesSection
-                appBackupsSection
                 githubSourcesSection
                 repositoriesSection
                 backupRestoreSection
@@ -1138,70 +1140,88 @@ struct SettingsView: View {
 
 
     @ViewBuilder private var storeSection: some View {
-                Section("Store") {
-                   Toggle(L10n.t("同一 App 多来源时分开显示", "List the same app from different sources separately"),
-                          isOn: $viewModel.strictGrouping)
-                   if viewModel.strictGrouping {
-                       Text(L10n.t("Bundle ID、名称、来源或描述任一不同，就单独列一条。",
-                                   "Entries with a different Bundle ID, name, source or description are listed separately."))
-                           .font(.caption).foregroundColor(.secondary)
-                   } else {
-                       Text(L10n.t("只看 Bundle ID：同一个 App 只显示一条，其余来源合并。",
-                                   "Bundle ID only: one entry per app, other sources are merged."))
-                           .font(.caption).foregroundColor(.secondary)
-                   }
-                }
+        Section(L10n.t("商店", "Store")) {
+            Toggle(L10n.t("自动刷新", "Refresh automatically"), isOn: $autoCheckUpdates)
+            Picker(L10n.t("自动刷新频率", "Refresh frequency"), selection: $updateCheckSeconds) {
+                Text(L10n.t("每 8 小时", "Every 8 hours")).tag(28800)
+                Text(L10n.t("每 16 小时", "Every 16 hours")).tag(57600)
+                Text(L10n.t("每 24 小时", "Every 24 hours")).tag(86400)
+            }
+            .disabled(!autoCheckUpdates)
+            .onAppear {
+                if ![28800, 57600, 86400].contains(updateCheckSeconds) { updateCheckSeconds = 28800 }
+            }
+            Toggle(L10n.t("无 token 关闭自动刷新", "Skip automatic refresh without a token"),
+                   isOn: $skipAutoCheckWithoutToken)
+                .disabled(!autoCheckUpdates)
+            Text(L10n.t("没有 GitHub Token 时，自动刷新容易触发限流（每小时 60 次）。",
+                        "Without a GitHub token, automatic refresh hits the 60 requests/hour limit."))
+                .font(.caption).foregroundColor(.secondary)
+            Toggle(L10n.t("同一 App 多来源时分开显示", "List the same app from different sources separately"),
+                   isOn: $viewModel.strictGrouping)
+            if viewModel.strictGrouping {
+                Text(L10n.t("Bundle ID、名称、来源或描述任一不同，就单独列一条。",
+                            "Entries with a different Bundle ID, name, source or description are listed separately."))
+                    .font(.caption).foregroundColor(.secondary)
+            } else {
+                Text(L10n.t("只看 Bundle ID：同一个 App 只显示一条，其余来源合并。",
+                            "Bundle ID only: one entry per app, other sources are merged."))
+                    .font(.caption).foregroundColor(.secondary)
+            }
+        }
     }
 
     @ViewBuilder private var updatesSection: some View {
-                Section("Updates") {
-                    Toggle(L10n.t("自动检查更新", "Check updates automatically"), isOn: $autoCheckUpdates)
-                    Picker(L10n.t("检查频率", "Check frequency"), selection: $updateCheckSeconds) {
-                        Text(L10n.t("每 15 分钟", "Every 15 minutes")).tag(900)
-                        Text(L10n.t("每小时", "Hourly")).tag(3600)
-                        Text(L10n.t("每 6 小时", "Every 6 hours")).tag(21600)
-                        Text(L10n.t("仅手动", "Manual only")).tag(0)
-                    }
-                    .disabled(!autoCheckUpdates)
-                    Toggle(L10n.t("没有 Token 时不自动检查", "Skip automatic checks without a token"),
-                           isOn: $skipAutoCheckWithoutToken)
-                        .disabled(!autoCheckUpdates)
-                    Text(L10n.t("没有 GitHub Token 时，自动检查很容易触发限流（每小时 60 次），导致绑定源失败。",
-                                "Without a GitHub token, automatic checks hit the 60 requests/hour limit and break source binding."))
-                        .font(.caption).foregroundColor(.secondary)
-                    Toggle("Include Pre-releases", isOn: $includePrereleases)
-                    Toggle("Keep Latest IPA Copy", isOn: $dm.isAutoArchivingIPAs)
-                    Text("Pre-release updates are shown with an orange badge. Newly downloaded .ipa files are copied into the IPA_Backups folder inside your Downloads directory, keeping the newest stable and the newest pre-release build.")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-    }
+        Section(L10n.t("应用更新", "App updates")) {
+            Toggle(L10n.t("自动检查更新", "Check for updates automatically"), isOn: $autoCheckUpdates)
+            Picker(L10n.t("自动检查频率", "Check frequency"), selection: $updateCheckSeconds) {
+                Text(L10n.t("每 8 小时", "Every 8 hours")).tag(28800)
+                Text(L10n.t("每 16 小时", "Every 16 hours")).tag(57600)
+                Text(L10n.t("每 24 小时", "Every 24 hours")).tag(86400)
+            }
+            .disabled(!autoCheckUpdates)
+            Toggle(L10n.t("检查更新包含预发行版", "Include pre-releases in update checks"),
+                   isOn: $includePrereleases)
+            Text(L10n.t("关闭后，只有预发行版的 App 不会出现在商店「我的绑定」里，也不会提示更新。",
+                        "When off, apps that only have pre-releases disappear from the bound source and get no updates."))
+                .font(.caption).foregroundColor(.secondary)
 
-    @ViewBuilder private var appBackupsSection: some View {
-                Section("App Backups") {
-                    Toggle((L10n.t("更新前备份当前版本", "Back up the installed build before updating")),
-                           isOn: $backupAppBeforeUpdate)
-                    Toggle((L10n.t("完整快照（含数据）", "Full snapshot (includes app data)")),
-                           isOn: $backupFullSnapshot)
-                        .disabled(!backupAppBeforeUpdate)
-                    Text(L10n.t("只在点「安装」把包交给 LiveContainer 之前备份。只备份程序时，回退后看到的仍是当前数据；打开完整快照才会把数据容器一起还原。回退入口：长按应用。",
-                               "Snapshotted right before LiveContainer installs. An app-only backup rolls back the program but keeps current data; the full snapshot also restores the data container. Roll back by long-pressing an app."))
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                    HStack {
-                        Text("Kept")
-                        Spacer()
-                        Text(SettingsView.keptSummary(dm.retainedBackups.count, dm.retainedBackupsSizeBytes))
-                            .foregroundColor(.secondary)
-                    }
-                    if !dm.retainedBackups.isEmpty {
-                        Button("Clear Backups", role: .destructive) { dm.clearRetainedBackups() }
-                    }
-                    Text(L10n.t("备份只在点「安装」把包交给 LiveContainer 之前生成，每个 App 只保留最近一份。回退入口：长按应用。",
-                               "Snapshots are taken right before LiveContainer installs, one per app. Roll back by long-pressing an app."))
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
+            Toggle(L10n.t("保留最新下载 ipa", "Keep the newest downloaded .ipa"),
+                   isOn: $dm.isAutoArchivingIPAs)
+            Picker(L10n.t("保留份数", "Copies to keep"), selection: $dm.keepLatestIPACount) {
+                Text(L10n.t("1 份", "1 copy")).tag(1)
+                Text(L10n.t("2 份", "2 copies")).tag(2)
+                Text(L10n.t("3 份", "3 copies")).tag(3)
+            }
+            .disabled(!dm.isAutoArchivingIPAs)
+
+            Toggle(L10n.t("更新前备份当前 ipa", "Back up the current .ipa before updating"),
+                   isOn: $dm.backupIPABeforeUpdate)
+            Picker(L10n.t("备份份数", "Backup copies"), selection: $dm.backupIPACount) {
+                Text(L10n.t("1 份", "1 copy")).tag(1)
+                Text(L10n.t("2 份", "2 copies")).tag(2)
+                Text(L10n.t("3 份", "3 copies")).tag(3)
+            }
+            .disabled(!dm.backupIPABeforeUpdate)
+
+            Toggle(L10n.t("更新前备份当前完整快照", "Back up a full snapshot before updating"),
+                   isOn: $dm.fullSnapshotBeforeUpdate)
+            Picker(L10n.t("备份份数", "Backup copies"), selection: $dm.snapshotCount) {
+                Text(L10n.t("1 份", "1 copy")).tag(1)
+                Text(L10n.t("2 份", "2 copies")).tag(2)
+                Text(L10n.t("3 份", "3 copies")).tag(3)
+            }
+            .disabled(!dm.fullSnapshotBeforeUpdate)
+            Text(L10n.t("完整快照同时复制 .app 和数据容器；数据只对在 LiveContainer 里运行过、有数据容器的 App 生效。",
+                        "A full snapshot copies the .app and its data container; data exists only for apps that have run inside LiveContainer."))
+                .font(.caption).foregroundColor(.secondary)
+            HStack {
+                Text(L10n.t("完整快照目录", "Snapshot folder"))
+                Spacer()
+                Text(dm.fullSnapshotDirectory.lastPathComponent)
+                    .foregroundColor(.secondary)
+            }
+        }
     }
 
     @ViewBuilder private var githubSourcesSection: some View {

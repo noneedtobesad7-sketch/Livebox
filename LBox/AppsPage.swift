@@ -118,6 +118,7 @@ struct InstalledAppsView: View {
     @State private var showMultitaskGuide = false
     @State private var batchQueue: [LocalApp] = []
     @State private var batchStalled: LocalApp? = nil
+    @State private var missingIPABackup: LocalApp? = nil
     @AppStorage("kInstalledSort") private var sortRaw: String = "name"
 
     private let columns = [GridItem(.adaptive(minimum: 80, maximum: 100), spacing: 20, alignment: .top)]
@@ -234,6 +235,28 @@ struct InstalledAppsView: View {
                         .disabled(isScanning)
                     }
                 }
+            }
+            .alert(Text(L10n.t("找不到当前版本的 ipa", "No .ipa for the installed version")), isPresented: Binding(
+                get: { missingIPABackup != nil },
+                set: { if !$0 { missingIPABackup = nil } }
+            ), presenting: missingIPABackup) { app in
+                Button((L10n.t("改为备份完整快照并继续", "Snapshot instead and continue"))) {
+                    downloadManager.fullSnapshotBeforeUpdate = true
+                    missingIPABackup = nil
+                    if let url = updateURL(for: app), let file = downloadManager.getLocalFile(for: url) {
+                        performInstall(file: file, app: app)
+                    }
+                }
+                Button((L10n.t("不备份继续", "Continue without backup"))) {
+                    missingIPABackup = nil
+                    if let url = updateURL(for: app), let file = downloadManager.getLocalFile(for: url) {
+                        performInstall(file: file, app: app)
+                    }
+                }
+                Button((L10n.t("取消", "Cancel")), role: .cancel) { missingIPABackup = nil }
+            } message: { app in
+                Text(L10n.t("下载目录里没有 \(app.name) 当前版本的 ipa，无法备份当前 ipa。",
+                            "There is no .ipa for the installed version of \(app.name), so it cannot be backed up."))
             }
             .alert(Text(L10n.t("需要以多任务模式启动", "Multitask required")), isPresented: $showMultitaskGuide) {
                 Button((L10n.t("复制步骤", "Copy steps"))) {
@@ -428,14 +451,14 @@ struct InstalledAppsView: View {
                                     type: .error)
                                 return
                             }
-                            // Same path 2.0.4 used: hand the file straight to LiveContainer with
-                            // `livecontainer://install?url=`, no share sheet in the way.
-                            Task {
-                                let handedOff = await downloadManager.handOffToLiveContainer(file, app: app)
-                                if !handedOff {
-                                    pendingInstall = PendingInstall(file: file, app: app)
-                                }
+                            // H.3: only nag when the ipa backup is on and the snapshot is off.
+                            if downloadManager.backupIPABeforeUpdate,
+                               !downloadManager.fullSnapshotBeforeUpdate,
+                               downloadManager.ipaInDownloads(matching: app) == nil {
+                                missingIPABackup = app
+                                return
                             }
+                            performInstall(file: file, app: app)
                         },
                         onBind: { bindTarget = $0 },
                         onManualBind: { manualTarget = $0 }
@@ -526,6 +549,19 @@ struct InstalledAppsView: View {
             }
         case .all:
             break
+        }
+    }
+
+    /// Hand the .ipa to LiveContainer and remember which release we installed.
+    private func performInstall(file: URL, app: LocalApp) {
+        Task {
+            let handedOff = await downloadManager.handOffToLiveContainer(file, app: app)
+            if handedOff {
+                let publishedAt = github.updates[app.bundleID]?.publishedAt ?? Date()
+                InstalledReleaseStore.shared.set(app.bundleID, publishedAt: publishedAt)
+            } else {
+                pendingInstall = PendingInstall(file: file, app: app)
+            }
         }
     }
 

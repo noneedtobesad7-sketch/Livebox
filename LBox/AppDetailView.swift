@@ -212,7 +212,7 @@ struct VersionRow: View {
                 }
                 
                 HStack(spacing: 4) {
-                    Text(app.versionDate ?? "Unknown Date")
+                    Text(VersionDate.display(app.versionDate))
                     
                     if let size = app.size {
                         Text("•")
@@ -337,3 +337,21 @@ struct DownloadButton: View {
     }
 }
 
+
+
+/// Turns the API's ISO timestamp into something readable ("11-28 09:41").
+enum VersionDate {
+    static func display(_ raw: String?) -> String {
+        guard let raw, !raw.isEmpty else { return L10n.t("未知日期", "Unknown date") }
+        let iso = ISO8601DateFormatter()
+        var date = iso.date(from: raw)
+        if date == nil {
+            iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            date = iso.date(from: raw)
+        }
+        guard let date else { return raw }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM-dd HH:mm"
+        return formatter.string(from: date)
+    }
+}

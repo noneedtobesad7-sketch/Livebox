@@ -34,12 +34,16 @@ struct GitHubRelease: Codable, Sendable, Identifiable {
         let name: String
         let browserDownloadURL: String
         let size: Int?
+        let updatedAt: String?
 
         enum CodingKeys: String, CodingKey {
             case name
             case browserDownloadURL = "browser_download_url"
             case size
+            case updatedAt = "updated_at"
         }
+
+        var updatedDate: Date? { ISO8601DateFormatter().date(from: updatedAt ?? "") }
     }
 
     let id: Int
@@ -61,6 +65,13 @@ struct GitHubRelease: Codable, Sendable, Identifiable {
     }
 
     var version: String { VersionText.normalize(tagName) }
+
+    /// `published_at`, falling back to the newest asset timestamp (same release, re-uploaded asset).
+    var publishedDate: Date? {
+        if let raw = publishedAt, let date = ISO8601DateFormatter().date(from: raw) { return date }
+        let dates = assets.compactMap { $0.updatedDate }
+        return dates.max()
+    }
 
     /// Best .ipa asset of this release, preferring one whose file name matches the app.
     func ipaAsset(matching appName: String?) -> Asset? {
@@ -88,6 +99,8 @@ struct GitHubUpdateInfo: Equatable, Sendable {
     let version: String
     let downloadURL: String
     let tag: String
+    /// Release date, used when the tag is not a number (nightly, build-42, ...).
+    var publishedAt: Date? = nil
 }
 
 /// How the repository was found, shown to the user before confirming.
@@ -166,7 +179,19 @@ enum VersionText {
         while s.hasPrefix("v") || s.hasPrefix("V") {
             s.removeFirst()
         }
+        // Semver build metadata (`1.3.1+0`) must not affect ordering: the package reports `1.3.1`,
+        // so keeping `+0` made every check think an update was available.
+        if let plus = s.firstIndex(of: "+") {
+            s = String(s[..<plus])
+        }
         return s
+    }
+
+    /// True when the version starts with a digit, i.e. it can be ordered against another number.
+    static func isNumeric(_ raw: String) -> Bool {
+        let s = normalize(raw)
+        guard let first = s.first else { return false }
+        return first.isNumber
     }
 
     static func isNewer(_ candidate: String, than current: String) -> Bool {
@@ -529,7 +554,8 @@ final class GitHubSourceCenter: ObservableObject {
                     kind: newest.prerelease ? .prerelease : .stable,
                     version: newest.version,
                     downloadURL: newestAsset.browserDownloadURL,
-                    tag: newest.tagName
+                    tag: newest.tagName,
+                    publishedAt: newest.publishedDate
                 )
             } else {
                 latest.removeValue(forKey: bundleID)
@@ -546,20 +572,32 @@ final class GitHubSourceCenter: ObservableObject {
                 continue
             }
             let current = installedVersion
+            let numericCurrent = VersionText.isNumeric(current)
+            let installedDate = InstalledReleaseStore.shared.date(for: bundleID)
+
+            // Numbers are comparable; a tag like `nightly` or `build-42` is not, and comparing the
+            // strings would always report it as newer. For those the release date is the only signal.
+            func shouldTake(_ release: GitHubRelease) -> Bool {
+                if numericCurrent && VersionText.isNumeric(release.version) {
+                    return VersionText.isNewer(release.version, than: current)
+                }
+                if let releaseDate = release.publishedDate {
+                    guard let installedDate else { return true }
+                    return releaseDate > installedDate.addingTimeInterval(60)
+                }
+                return true
+            }
+
             var chosen: GitHubRelease? = nil
             var chosenKind: GitHubUpdateInfo.Kind = .stable
 
-            if includePrereleases, let preRelease = pre {
-                if current.isEmpty || VersionText.isNewer(preRelease.version, than: current) {
-                    chosen = preRelease
-                    chosenKind = .prerelease
-                }
+            if includePrereleases, let preRelease = pre, shouldTake(preRelease) {
+                chosen = preRelease
+                chosenKind = .prerelease
             }
-            if chosen == nil, let stableRelease = stable {
-                if current.isEmpty || VersionText.isNewer(stableRelease.version, than: current) {
-                    chosen = stableRelease
-                    chosenKind = .stable
-                }
+            if chosen == nil, let stableRelease = stable, shouldTake(stableRelease) {
+                chosen = stableRelease
+                chosenKind = .stable
             }
 
             let installed = app.version ?? ""
@@ -578,7 +616,8 @@ final class GitHubSourceCenter: ObservableObject {
                     kind: chosenKind,
                     version: release.version,
                     downloadURL: asset.browserDownloadURL,
-                    tag: release.tagName
+                    tag: release.tagName,
+                    publishedAt: release.publishedDate
                 )
             }
         }
@@ -628,7 +667,9 @@ final class GitHubSourceCenter: ObservableObject {
         if list.isEmpty, let error = lastError {
             return .failed(error)
         }
-        let usable = list.filter { !$0.draft && $0.ipaAsset(matching: appName) != nil }
+        let usable = list.filter {
+            !$0.draft && (includePrereleases || !$0.prerelease) && $0.ipaAsset(matching: appName) != nil
+        }
         guard let latest = usable.max(by: { VersionText.isNewer($1.version, than: $0.version) }) else {
             return .noAsset
         }

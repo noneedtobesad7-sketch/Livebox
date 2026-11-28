@@ -54,7 +54,7 @@ enum BoundSourceFeed {
         for (bundleID, bound) in bindings {
             let appName = installedApps.first(where: { $0.bundleID == bundleID })?.name
             let list = await releases(for: bound.ref)
-            let usable = list.filter { !$0.draft && $0.ipaAsset(matching: appName) != nil }
+            let usable = list.filter { !$0.draft && (includePrereleases || !$0.prerelease) && $0.ipaAsset(matching: appName) != nil }
             guard let latest = usable.max(by: { VersionText.isNewer($1.version, than: $0.version) }),
                   let asset = latest.ipaAsset(matching: appName) else { continue }
 
@@ -89,9 +89,9 @@ enum BoundSourceFeed {
             $0.url?.standardizedFileURL.absoluteString == target
         }) {
             await viewModel.fetchRepo(id: existing.id)
-            if viewModel.getRepo(existing.id)?.cachedApps?.isEmpty ?? true {
-                applyLocally(viewModel: viewModel, repoID: existing.id, data: data)
-            }
+            // sync() just rewrote the JSON, so re-inject unconditionally: the cache was only seeded
+            // once and the store kept showing the first snapshot forever.
+            applyLocally(viewModel: viewModel, repoID: existing.id, data: data)
             return
         }
 
@@ -99,9 +99,7 @@ enum BoundSourceFeed {
         viewModel.savedRepos.insert(repo, at: 0)
         viewModel.saveRepos()
         await viewModel.fetchRepo(id: repo.id)
-        if viewModel.getRepo(repo.id)?.cachedApps?.isEmpty ?? true {
-            applyLocally(viewModel: viewModel, repoID: repo.id, data: data)
-        }
+        applyLocally(viewModel: viewModel, repoID: repo.id, data: data)
     }
 
     /// Fallback when URLSession refuses the file URL: decode ourselves and inject the result.

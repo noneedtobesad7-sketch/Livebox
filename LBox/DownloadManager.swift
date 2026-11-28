@@ -176,6 +176,29 @@ class DownloadManager: NSObject, ObservableObject {
     private var lastHandOffPath: String?
     
     // Keep a copy of the newest downloaded .ipa next to the downloads
+    /// How many archived installers to keep per app (1-3).
+    @Published var keepLatestIPACount: Int = 1 {
+        didSet { UserDefaults.standard.set(keepLatestIPACount, forKey: "kKeepLatestIPACount") }
+    }
+
+    /// Copy the *currently installed* version's .ipa into the backup folder before an update.
+    @Published var backupIPABeforeUpdate: Bool = false {
+        didSet { UserDefaults.standard.set(backupIPABeforeUpdate, forKey: "kBackupIPABeforeUpdate") }
+    }
+
+    @Published var backupIPACount: Int = 1 {
+        didSet { UserDefaults.standard.set(backupIPACount, forKey: "kBackupIPACount") }
+    }
+
+    /// Snapshot the whole build (.app + data container) before an update.
+    @Published var fullSnapshotBeforeUpdate: Bool = false {
+        didSet { UserDefaults.standard.set(fullSnapshotBeforeUpdate, forKey: "kBackupFullSnapshot") }
+    }
+
+    @Published var snapshotCount: Int = 1 {
+        didSet { UserDefaults.standard.set(snapshotCount, forKey: "kSnapshotCount") }
+    }
+
     @Published var isAutoArchivingIPAs: Bool = true {
         didSet {
             UserDefaults.standard.set(isAutoArchivingIPAs, forKey: "kAutoArchivingIPAs")
@@ -230,6 +253,11 @@ class DownloadManager: NSObject, ObservableObject {
         self.isAutoUnzipEnabled = UserDefaults.standard.bool(forKey: "kAutoUnzipEnabled")
         self.installViaLiveContainer = UserDefaults.standard.object(forKey: "kInstallViaLiveContainer") as? Bool ?? true
         self.isAutoArchivingIPAs = UserDefaults.standard.object(forKey: "kAutoArchivingIPAs") as? Bool ?? true
+        self.keepLatestIPACount = UserDefaults.standard.object(forKey: "kKeepLatestIPACount") as? Int ?? 1
+        self.backupIPABeforeUpdate = UserDefaults.standard.object(forKey: "kBackupIPABeforeUpdate") as? Bool ?? false
+        self.backupIPACount = UserDefaults.standard.object(forKey: "kBackupIPACount") as? Int ?? 1
+        self.fullSnapshotBeforeUpdate = UserDefaults.standard.object(forKey: "kBackupFullSnapshot") as? Bool ?? false
+        self.snapshotCount = UserDefaults.standard.object(forKey: "kSnapshotCount") as? Int ?? 1
         super.init()
         self.keepAppBackups = UserDefaults.standard.object(forKey: "kKeepAppBackups") as? Bool ?? true
         let config = URLSessionConfiguration.background(withIdentifier: kBackgroundSessionID)
@@ -314,6 +342,14 @@ class DownloadManager: NSObject, ObservableObject {
     
     // MARK: - IPA Archive
     
+    /// Full snapshots live apart from the ipa backups: they are directories, not files.
+    var fullSnapshotDirectory: URL {
+        let base = customRootFolder ?? DownloadManager.defaultFolder("Downloads")
+        let folder = base.appendingPathComponent("ipa_fullsnapshots", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
     /// Folder that keeps one copy of the newest .ipa per app (same place as backups now).
     var ipaArchiveDirectory: URL {
         let folder = backupDirectory
@@ -323,43 +359,54 @@ class DownloadManager: NSObject, ObservableObject {
         return folder
     }
     
-    func archiveIPA(at source: URL, appName: String, version: String?, isPrerelease: Bool) {
+    func archiveIPA(at source: URL, appName: String, version: String?, isPrerelease: Bool = false) {
         guard isAutoArchivingIPAs else { return }
         guard source.pathExtension.lowercased() == "ipa" else { return }
         let fm = FileManager.default
         guard fm.fileExists(atPath: source.path) else { return }
-        
+
         let invalid = CharacterSet(charactersIn: "/\\:?%*|\"<>")
         let safeName = appName.components(separatedBy: invalid).joined(separator: "_")
         let rawVersion = (version?.isEmpty == false) ? version! : "unknown"
         let safeVersion = rawVersion.components(separatedBy: invalid).joined(separator: "_")
-        let suffix = isPrerelease ? "_prerelease" : ""
-        let fileName = "\(safeName)_\(safeVersion)\(suffix).ipa"
-        let dest = ipaArchiveDirectory.appendingPathComponent(fileName)
-        
-        // Keep one newest build per channel: stable and pre-release are pruned separately.
-        if let existingFiles = try? fm.contentsOfDirectory(at: ipaArchiveDirectory, includingPropertiesForKeys: nil) {
-            for file in existingFiles {
-                let name = file.lastPathComponent
-                // Strict: `<name>_<version>[_prerelease].ipa`. A plain prefix test would let an app
-                // called "QQ" prune the backup of "QQ音乐".
-                guard name.lowercased().hasSuffix(".ipa"),
-                      let separator = name.range(of: safeName + "_"),
-                      separator.lowerBound == name.startIndex else { continue }
-                let rest = name[separator.upperBound...]
-                guard let first = rest.first, first.isNumber else { continue }
-                let fileIsPrerelease = name.lowercased().hasSuffix("_prerelease.ipa")
-                if fileIsPrerelease == isPrerelease {
-                    try? fm.removeItem(at: file)
-                }
+        let dest = ipaArchiveDirectory.appendingPathComponent("\(safeName)_\(safeVersion).ipa")
+
+        // Copy first: deleting the previous build before the new copy succeeded used to lose the
+        // archive when the copy failed.
+        if dest.path != source.path {
+            try? fm.removeItem(at: dest)
+            do {
+                try fm.copyItem(at: source, to: dest)
+            } catch {
+                Logger.shared.error("Archive: copy failed for \(dest.lastPathComponent) - \(error.localizedDescription)")
+                return
             }
         }
-        
-        do {
-            try fm.copyItem(at: source, to: dest)
-            print("Archived IPA: \(fileName)")
-        } catch {
-            print("Archive IPA failed: \(error)")
+        Logger.shared.log("Archive: \(dest.lastPathComponent)")
+        pruneArchive(appName: safeName, keeping: max(1, keepLatestIPACount))
+    }
+
+    /// Keeps the newest `keeping` files for one app (by modification date).
+    private func pruneArchive(appName: String, keeping: Int) {
+        let fm = FileManager.default
+        guard let items = try? fm.contentsOfDirectory(
+            at: ipaArchiveDirectory,
+            includingPropertiesForKeys: [.contentModificationDateKey]
+        ) else { return }
+        let mine = items.filter { item in
+            let name = item.lastPathComponent
+            guard name.lowercased().hasSuffix(".ipa") else { return false }
+            guard let range = name.range(of: appName + "_"), range.lowerBound == name.startIndex else { return false }
+            guard let first = name[range.upperBound...].first, first.isNumber else { return false }
+            return true
+        }
+        let sorted = mine.sorted {
+            let l = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+            let r = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+            return l > r
+        }
+        for old in sorted.dropFirst(keeping) {
+            try? fm.removeItem(at: old)
         }
     }
     
@@ -1164,14 +1211,14 @@ class DownloadManager: NSObject, ObservableObject {
     }
 
     private func folderSize(_ folder: URL) -> Int64 {
-        guard let items = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey]) else {
-            return 0
-        }
+        let fm = FileManager.default
+        let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey, .totalFileAllocatedSizeKey]
+        guard let enumerator = fm.enumerator(at: folder, includingPropertiesForKeys: keys) else { return 0 }
         var total: Int64 = 0
-        for item in items {
-            if let size = (try? item.resourceValues(forKeys: [.fileSizeKey]))?.fileSize {
-                total += Int64(size)
-            }
+        for case let item as URL in enumerator {
+            guard let values = try? item.resourceValues(forKeys: [.isDirectoryKey, .totalFileAllocatedSizeKey, .fileSizeKey]),
+                  values.isDirectory == false else { continue }
+            total += Int64(values.totalFileAllocatedSize ?? values.fileSize ?? 0)
         }
         return total
     }
@@ -1328,18 +1375,22 @@ class DownloadManager: NSObject, ObservableObject {
     @discardableResult
     func handOffToLiveContainer(_ ipa: URL, app: LocalApp? = nil) async -> Bool {
         guard ipa.pathExtension.lowercased() == "ipa" else { return false }
-        if let app { archiveIPABeforeInstall(ipa, app: app) }
+        if let app {
+            // 1) keep the download that is about to be installed
+            let version = IPAValidation.shortVersion(in: ipa) ?? app.version ?? "unknown"
+            let packageName = IPAValidation.plistValue(in: ipa, key: "CFBundleDisplayName")
+                ?? IPAValidation.plistValue(in: ipa, key: "CFBundleName")
+            archiveIPA(at: ipa, appName: packageName ?? app.name, version: version)
 
-        // Snapshot the installed build before LiveContainer replaces it, so it can be rolled back.
-        if let app,
-           let snapshot = await UpdateBackup.snapshot(app: app,
-                                                      backupRoot: backupDirectory,
-                                                      dataRoot: currentDataApplicationFolder) {
-            retainBackup(bundlePath: snapshot,
-                         appName: app.name,
-                         bundleID: app.bundleID,
-                         version: app.version,
-                         installPath: app.url.lastPathComponent)
+            // 2) keep the build that is about to be replaced (ipa first, then a full snapshot)
+            _ = backupCurrentIPABeforeUpdate(app)
+            if let folder = await snapshotCurrentBuild(app) {
+                retainBackup(bundlePath: folder.path,
+                             appName: app.name,
+                             bundleID: app.bundleID,
+                             version: app.version,
+                             installPath: app.url.lastPathComponent)
+            }
         }
         guard let root = customLiveContainerFolder else {
             sendNotification(title: L10n.t("缺少 LiveContainer 目录", "LiveContainer folder missing"),
@@ -1401,6 +1452,173 @@ class DownloadManager: NSObject, ObservableObject {
             || VersionText.looksPrerelease(version)
         archiveIPA(at: file, appName: name, version: version, isPrerelease: isPre)
         Logger.shared.log("Archive: \(name) \(version) prerelease=\(isPre)")
+    }
+
+    // MARK: - Backup & rollback
+
+    enum BackupError: LocalizedError {
+        case missingSnapshot
+        case missingBundle
+        case copyFailed(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .missingSnapshot: return L10n.t("备份文件已丢失", "The backup is gone")
+            case .missingBundle: return L10n.t("备份里没有 .app", "The backup has no .app inside")
+            case .copyFailed(let reason): return reason
+            }
+        }
+    }
+
+    /// The .ipa in the download folder that matches this app and its installed version.
+    func ipaInDownloads(matching app: LocalApp) -> URL? {
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(at: currentDownloadFolder, includingPropertiesForKeys: nil) else { return nil }
+        for file in files where file.pathExtension.lowercased() == "ipa" {
+            guard let bundleID = IPAValidation.bundleIdentifier(in: file), bundleID == app.bundleID else { continue }
+            if let version = IPAValidation.shortVersion(in: file), let installed = app.version, version != installed {
+                continue
+            }
+            return file
+        }
+        return nil
+    }
+
+    /// Copies the installed version's .ipa into the backup folder. Returns false when it is missing.
+    @discardableResult
+    func backupCurrentIPABeforeUpdate(_ app: LocalApp) -> Bool {
+        guard backupIPABeforeUpdate else { return true }
+        guard let ipa = ipaInDownloads(matching: app) else { return false }
+        archiveIPA(at: ipa, appName: app.name, version: app.version)
+        pruneArchive(appName: app.name.components(separatedBy: CharacterSet(charactersIn: "/\\:?%*|\"<>")).joined(separator: "_"),
+                     keeping: max(1, backupIPACount))
+        return true
+    }
+
+    /// Copies `.app` + data container into `ipa_fullsnapshots/<App>_<版本>_<uuid>/`.
+    @discardableResult
+    func snapshotCurrentBuild(_ app: LocalApp) async -> URL? {
+        guard fullSnapshotBeforeUpdate else { return nil }
+        let fm = FileManager.default
+        let root = fullSnapshotDirectory
+        let version = app.version ?? "unknown"
+        let folder = root.appendingPathComponent("\(app.name)_\(version)_\(UUID().uuidString.prefix(8))", isDirectory: true)
+        let appURL = app.url
+        let containers = UpdateBackup.containerFolders(in: appURL)
+        let dataRoot = currentDataApplicationFolder
+
+        let copied = await Task.detached(priority: .userInitiated) { () -> Bool in
+            let fm = FileManager.default
+            do {
+                try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+                try fm.copyItem(at: appURL, to: folder.appendingPathComponent(appURL.lastPathComponent, isDirectory: true))
+                if let dataRoot {
+                    let dataDir = folder.appendingPathComponent("Data", isDirectory: true)
+                    for name in containers {
+                        let source = dataRoot.appendingPathComponent(name, isDirectory: true)
+                        guard fm.fileExists(atPath: source.path) else { continue }
+                        try? fm.createDirectory(at: dataDir, withIntermediateDirectories: true)
+                        try? fm.copyItem(at: source, to: dataDir.appendingPathComponent(name, isDirectory: true))
+                    }
+                }
+                return true
+            } catch {
+                try? fm.removeItem(at: folder)
+                return false
+            }
+        }.value
+
+        guard copied else {
+            Logger.shared.error("Snapshot failed for \(app.name)")
+            return nil
+        }
+        Logger.shared.log("Snapshot: \(folder.lastPathComponent)")
+        pruneSnapshots(appName: app.name, keeping: max(1, snapshotCount))
+        return folder
+    }
+
+    func snapshots(for app: LocalApp) -> [URL] {
+        let fm = FileManager.default
+        let items = (try? fm.contentsOfDirectory(at: fullSnapshotDirectory,
+                                                includingPropertiesForKeys: [.contentModificationDateKey, .isDirectoryKey])) ?? []
+        return items.filter { item in
+            guard (try? item.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else { return false }
+            return item.lastPathComponent.hasPrefix(app.name + "_")
+        }.sorted {
+            let l = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+            let r = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+            return l > r
+        }
+    }
+
+    func ipaBackups(for app: LocalApp) -> [URL] {
+        let fm = FileManager.default
+        let items = (try? fm.contentsOfDirectory(at: ipaArchiveDirectory,
+                                                includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        return items.filter { $0.lastPathComponent.hasPrefix(app.name + "_") && $0.pathExtension.lowercased() == "ipa" }
+            .sorted {
+                let l = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+                let r = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+                return l > r
+            }
+    }
+
+    private func pruneSnapshots(appName: String, keeping: Int) {
+        let fm = FileManager.default
+        let items = (try? fm.contentsOfDirectory(at: fullSnapshotDirectory,
+                                                includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        let mine = items.filter { $0.lastPathComponent.hasPrefix(appName + "_") }
+            .sorted {
+                let l = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+                let r = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+                return l > r
+            }
+        for old in mine.dropFirst(keeping) { try? fm.removeItem(at: old) }
+    }
+
+    /// Moves a snapshot back over the installed build, keeping a temporary copy so a failure can be undone.
+    func restoreSnapshot(_ folder: URL) throws {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: folder.path) else { throw BackupError.missingSnapshot }
+        guard let snapshotApp = (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil))?
+            .first(where: { $0.pathExtension == "app" }) else { throw BackupError.missingBundle }
+
+        let appsFolder = currentAppsFolder
+        let target = appsFolder.appendingPathComponent(snapshotApp.lastPathComponent)
+        let temp = appsFolder.appendingPathComponent("Temp_restore_\(UUID().uuidString)")
+        if fm.fileExists(atPath: target.path) {
+            do { try fm.moveItem(at: target, to: temp) }
+            catch { throw BackupError.copyFailed(error.localizedDescription) }
+        }
+        do {
+            try fm.copyItem(at: snapshotApp, to: target)
+        } catch {
+            if fm.fileExists(atPath: temp.path) { try? fm.moveItem(at: temp, to: target) }
+            throw BackupError.copyFailed(error.localizedDescription)
+        }
+
+        if let dataRoot = currentDataApplicationFolder {
+            let dataDir = folder.appendingPathComponent("Data", isDirectory: true)
+            if fm.fileExists(atPath: dataDir.path) {
+                for name in UpdateBackup.containerFolders(in: target) {
+                    let source = dataDir.appendingPathComponent(name, isDirectory: true)
+                    guard fm.fileExists(atPath: source.path) else { continue }
+                    let destination = dataRoot.appendingPathComponent(name, isDirectory: true)
+                    let safe = fm.temporaryDirectory.appendingPathComponent("rollback_\(name)")
+                    try? fm.removeItem(at: safe)
+                    if fm.fileExists(atPath: destination.path) { try? fm.moveItem(at: destination, to: safe) }
+                    do {
+                        try fm.copyItem(at: source, to: destination)
+                    } catch {
+                        if fm.fileExists(atPath: safe.path) { try? fm.moveItem(at: safe, to: destination) }
+                        throw BackupError.copyFailed(error.localizedDescription)
+                    }
+                }
+            }
+        }
+        try? fm.removeItem(at: temp)
+        refreshInstalledApps()
+        Logger.shared.log("Rollback: restored \(folder.lastPathComponent)")
     }
 
     /// Marks that the install hand-off is in flight, so coming back refreshes the app list.
@@ -1465,14 +1683,16 @@ class DownloadManager: NSObject, ObservableObject {
     /// 0-byte leftovers from an interrupted download are invisible in every list but break installs.
     func cleanupBrokenFiles() {
         let fm = FileManager.default
-        for folder in [currentDownloadFolder, backupDirectory] {
-            guard let items = try? fm.contentsOfDirectory(at: folder,
-                                                         includingPropertiesForKeys: [.fileSizeKey]) else { continue }
-            for item in items {
-                let size = ((try? item.resourceValues(forKeys: [.fileSizeKey]))? .fileSize) ?? 0
-                if size == 0 {
-                    try? fm.removeItem(at: item)
-                }
+        // Downloads only: the backup folder legitimately contains directories (snapshots), and a
+        // directory's "size" often reads as 0 - that used to delete every snapshot on page open.
+        guard let items = try? fm.contentsOfDirectory(at: currentDownloadFolder,
+                                                     includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey]) else { return }
+        for item in items {
+            guard let values = try? item.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey]),
+                  let isDirectory = values.isDirectory else { continue }
+            guard !isDirectory else { continue }
+            if (values.fileSize ?? 0) == 0 {
+                try? fm.removeItem(at: item)
             }
         }
     }
