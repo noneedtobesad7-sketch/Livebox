@@ -177,7 +177,7 @@ struct ContentView: View {
     }
     
     func performInitialSetup() async {
-        if viewModel.displayApps.isEmpty && SourceRefresh.shouldRefresh() {
+        if viewModel.displayApps.isEmpty && SourceRefresh.shouldRefresh(interval: TimeInterval(updateCheckSeconds)) {
             SourceRefresh.markFetched()
             await viewModel.fetchAllRepos()
         }
