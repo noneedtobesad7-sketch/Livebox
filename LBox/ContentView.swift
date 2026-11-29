@@ -1277,7 +1277,7 @@ struct SettingsView: View {
 
             Toggle(L10n.t("保留最新下载 ipa", "Keep the newest downloaded .ipa"),
                    isOn: $dm.isAutoArchivingIPAs)
-            Picker(L10n.t("保留份数", "Copies to keep"), selection: $dm.keepLatestIPACount) {
+            Picker(L10n.t("保留份数（同一 App 的最新几个版本）", "Copies (newest versions of one app)"), selection: $dm.keepLatestIPACount) {
                 Text(L10n.t("1 份", "1 copy")).tag(1)
                 Text(L10n.t("2 份", "2 copies")).tag(2)
                 Text(L10n.t("3 份", "3 copies")).tag(3)
@@ -1286,7 +1286,7 @@ struct SettingsView: View {
 
             Toggle(L10n.t("更新前备份当前 ipa", "Back up the current .ipa before updating"),
                    isOn: $dm.backupIPABeforeUpdate)
-            Picker(L10n.t("备份份数", "Backup copies"), selection: $dm.backupIPACount) {
+            Picker(L10n.t("备份份数（同一 App 更新前的旧 ipa）", "Copies (old .ipa files of one app)"), selection: $dm.backupIPACount) {
                 Text(L10n.t("1 份", "1 copy")).tag(1)
                 Text(L10n.t("2 份", "2 copies")).tag(2)
                 Text(L10n.t("3 份", "3 copies")).tag(3)
@@ -1295,7 +1295,7 @@ struct SettingsView: View {
 
             Toggle(L10n.t("更新前备份当前完整快照", "Back up a full snapshot before updating"),
                    isOn: $dm.fullSnapshotBeforeUpdate)
-            Picker(L10n.t("备份份数", "Backup copies"), selection: $dm.snapshotCount) {
+            Picker(L10n.t("备份份数（同一 App 更新前的完整快照）", "Copies (full snapshots of one app)"), selection: $dm.snapshotCount) {
                 Text(L10n.t("1 份", "1 copy")).tag(1)
                 Text(L10n.t("2 份", "2 copies")).tag(2)
                 Text(L10n.t("3 份", "3 copies")).tag(3)

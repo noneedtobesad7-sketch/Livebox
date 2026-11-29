@@ -584,6 +584,7 @@ class AppStoreViewModel: ObservableObject {
             savedRepos = decoded
             sortRepos()
             migrateDeprecatedSources()
+            applyRecommendedOffOnce()
             return
         }
         
@@ -594,6 +595,7 @@ class AppStoreViewModel: ObservableObject {
             savedRepos = decoded
             sortRepos()
             migrateDeprecatedSources()
+            applyRecommendedOffOnce()
             // Save to new file location
             saveRepos()
             // Clean up old storage
@@ -605,6 +607,25 @@ class AppStoreViewModel: ObservableObject {
         resetReposToDefault()
     }
     
+    /// The bundled sources can be numerous; leave them off until the user asks for them.
+    /// Runs once per install so an intentional "on" is never overridden afterwards.
+    private func applyRecommendedOffOnce() {
+        let key = "kRecommendedOffApplied"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        var changed = false
+        for index in savedRepos.indices where savedRepos[index].isFolder
+            && savedRepos[index].name == "Recommended"
+            && savedRepos[index].isEnabled {
+            savedRepos[index].isEnabled = false
+            changed = true
+        }
+        UserDefaults.standard.set(true, forKey: key)
+        if changed {
+            saveRepos()
+            Logger.shared.log("Repos: bundled folders disabled by default")
+        }
+    }
+
     func getEnabledLeafRepos() -> [SavedRepo] {
         func flatten(_ nodes: [SavedRepo]) -> [SavedRepo] {
             var result: [SavedRepo] = []

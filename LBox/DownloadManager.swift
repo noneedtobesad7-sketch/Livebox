@@ -1516,9 +1516,24 @@ class DownloadManager: NSObject, ObservableObject {
 
     /// When the installed build was created: the recorded release date, else the bundle's mtime.
     func installDate(for app: LocalApp) -> Date? {
-        if let recorded = InstalledReleaseStore.shared.date(for: app.bundleID) { return recorded }
+        var dates: [Date] = []
+        if let recorded = InstalledReleaseStore.shared.date(for: app.bundleID) { dates.append(recorded) }
         let plist = app.url.appendingPathComponent("Info.plist")
-        return (try? FileManager.default.attributesOfItem(atPath: plist.path)[.modificationDate]) as? Date
+        if let bundle = (try? FileManager.default.attributesOfItem(atPath: plist.path)[.modificationDate]) as? Date {
+            dates.append(bundle)
+        }
+        // A manually copied .ipa in the download folder is also evidence of "I already have this
+        // build": use its date so a rolling-tag release does not look newer than what is on disk.
+        let files = (try? FileManager.default.contentsOfDirectory(at: currentDownloadFolder,
+                                                                 includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        for file in files where file.pathExtension.lowercased() == "ipa" {
+            guard let bundleID = IPAValidation.bundleIdentifier(in: file), bundleID == app.bundleID else { continue }
+            if let version = IPAValidation.shortVersion(in: file), let installed = app.version, version != installed { continue }
+            if let date = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate {
+                dates.append(date)
+            }
+        }
+        return dates.max()
     }
 
     /// The .ipa in the download folder that matches this app and its installed version.
