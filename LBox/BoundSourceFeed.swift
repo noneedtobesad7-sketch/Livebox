@@ -30,21 +30,33 @@ enum BoundSourceFeed {
 
     private static func isFeedRepo(_ repo: SavedRepo) -> Bool {
         guard let url = repo.url, url.isFileURL else { return false }
-        return url.standardizedFileURL.path == feedPath
+        // Compare by file name: an overwrite install moves the data container, so the stored
+        // absolute path becomes stale and a fresh entry was added next to it.
+        return url.lastPathComponent == fileURL.lastPathComponent
     }
 
     /// Earlier builds could insert the feed twice (two syncs racing); keep one entry and enable it.
+    /// Keeps one entry for the bound feed, heals its URL and removes stale duplicates.
+    /// Safe to call on every launch.
+    static func repair(viewModel: AppStoreViewModel) {
+        dedupe(viewModel: viewModel)
+    }
+
     private static func dedupe(viewModel: AppStoreViewModel) {
         let matches = viewModel.savedRepos.filter(isFeedRepo)
-        guard matches.count > 1 else { return }
+        guard !matches.isEmpty else { return }
         let keep = matches.max(by: { ($0.cachedApps?.count ?? 0) < ($1.cachedApps?.count ?? 0) }) ?? matches[0]
         let keepID = keep.id
+        let removed = matches.count - 1
         viewModel.savedRepos.removeAll { isFeedRepo($0) && $0.id != keepID }
         if let index = viewModel.savedRepos.firstIndex(where: { $0.id == keepID }) {
             viewModel.savedRepos[index].isEnabled = true
+            viewModel.savedRepos[index].url = fileURL
         }
         viewModel.saveRepos()
-        Logger.shared.log("BoundSourceFeed: removed \(matches.count - 1) duplicate source entr(ies)")
+        if removed > 0 {
+            Logger.shared.log("BoundSourceFeed: removed \(removed) duplicate source entr(ies)")
+        }
     }
 
     private static var fileURL: URL {
@@ -97,7 +109,23 @@ enum BoundSourceFeed {
             let numeric = usable.filter { VersionText.isNumeric($0.version) }
             let pool = numeric.isEmpty ? usable : numeric
             guard let latest = pool.max(by: { VersionText.isNewer($1.version, than: $0.version) }),
-                  let asset = latest.ipaAsset(matching: appName) else { continue }
+                  let asset = latest.ipaAsset(matching: appName) else {
+                // Keep the app visible with a note instead of dropping it from the store: a failed
+                // request (rate limit, offline) is not the same as "not bound any more".
+                let installed = installedApps.first { $0.bundleID == bundleID }
+                let known = GitHubSourceCenter.shared.updates[bundleID]
+                var entry: [String: Any] = [
+                    "name": appName ?? installed?.name ?? bundleID,
+                    "bundleIdentifier": bundleID,
+                    "version": known?.version ?? installed?.version ?? "?",
+                    "downloadURL": known?.downloadURL ?? "",
+                    "localizedDescription": L10n.t("无法检查更新（API 限额或网络）",
+                                                   "Update check unavailable (rate limit or network)")
+                ]
+                if let date = known?.publishedAt { entry["versionDate"] = ISO8601DateFormatter().string(from: date) }
+                apps.append(entry)
+                continue
+            }
 
             var entry: [String: Any] = [
                 "name": appName ?? bundleID,

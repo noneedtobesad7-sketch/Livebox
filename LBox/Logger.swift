@@ -111,9 +111,19 @@ struct DebugLogView: View {
     @ObservedObject var logger = Logger.shared
 
     var body: some View {
+        let lines = logger.logs
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .reversed()
         List {
-            Text(logger.logs.isEmpty ? L10n.t("暂无日志", "No logs yet") : logger.logs)
-                .font(.system(.caption, design: .monospaced))
+            if lines.isEmpty {
+                Text(L10n.t("暂无日志", "No logs yet"))
+                    .font(.system(.caption, design: .monospaced))
+            } else {
+                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                    Text(String(line))
+                        .font(.system(.caption, design: .monospaced))
+                }
+            }
         }
         .navigationTitle(L10n.t("最近日志", "Recent log"))
         .toolbar {

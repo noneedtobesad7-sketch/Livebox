@@ -17,11 +17,13 @@ struct ContentView: View {
     @State private var showConflictAlert = false 
     
     // Automatic update checking
-    @AppStorage("kAutoCheckUpdates") private var autoCheckUpdates = true
+    @AppStorage("kAutoCheckUpdates") private var autoCheckUpdates = false
     /// Seconds between automatic update checks; 0 = manual only.
     @AppStorage("kUpdateCheckSeconds") private var updateCheckSeconds = 28800
     @AppStorage("kUpdateCheckSeconds2") private var updateCheckSeconds2 = 28800
-    @AppStorage("kSkipAutoCheckWithoutToken") private var skipAutoCheckWithoutToken = false
+    @AppStorage("kSkipRefreshWithoutToken") private var skipRefreshWithoutToken = true
+    @AppStorage("kStoreAutoRefresh") private var storeAutoRefresh = false
+    @AppStorage("kStoreRefreshSeconds") private var storeRefreshSeconds = 28800
     // Language: "system" | "zh-Hans" | "en"
     @AppStorage("kAppLanguage") private var appLanguage = "system"
     // Theme: "system" | "light" | "dark"
@@ -177,7 +179,7 @@ struct ContentView: View {
     }
     
     func performInitialSetup() async {
-        if viewModel.displayApps.isEmpty && SourceRefresh.shouldRefresh(interval: TimeInterval(updateCheckSeconds)) {
+        if viewModel.displayApps.isEmpty && storeAutoRefresh && SourceRefresh.shouldRefresh(interval: TimeInterval(storeRefreshSeconds)) {
             SourceRefresh.markFetched()
             await viewModel.fetchAllRepos()
         }
@@ -195,32 +197,32 @@ struct ContentView: View {
     
     /// Refreshes the repositories and re-runs update detection, at most every 15 minutes.
     func autoCheckForUpdatesIfNeeded() async {
-        guard autoCheckUpdates else { return }
         guard !viewModel.isLoading else { return }
 
-        // Store sources are only re-downloaded every N days (Settings -> 源更新频率).
-        if SourceRefresh.shouldRefresh(interval: TimeInterval(updateCheckSeconds)) {
+        let token = (UserDefaults.standard.string(forKey: "kGitHubToken") ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let noToken = token.isEmpty
+
+        // Store JSON refresh: its own switch and interval (商店 › 自动刷新).
+        if storeAutoRefresh, !(noToken && skipRefreshWithoutToken),
+           SourceRefresh.shouldRefresh(interval: TimeInterval(storeRefreshSeconds)) {
             SourceRefresh.markFetched()
             await viewModel.fetchAllRepos()
         }
 
-        // Frequency comes from Settings; 0 means "manual only".
-        guard updateCheckSeconds2 > 0 else { return }
-        if skipAutoCheckWithoutToken {
-            let token = (UserDefaults.standard.string(forKey: "kGitHubToken") ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !token.isEmpty else {
-                Logger.shared.log("AutoCheck: skipped, no GitHub token")
-                return
-            }
+        // GitHub release checks: their own switch and interval (应用更新 › 自动检查更新).
+        guard autoCheckUpdates else { return }
+        if noToken && skipRefreshWithoutToken {
+            Logger.shared.log("AutoCheck: skipped, no GitHub token")
+            return
         }
+        guard updateCheckSeconds2 > 0 else { return }
         guard Date().timeIntervalSince(lastAutoUpdateCheck) > TimeInterval(updateCheckSeconds2) else { return }
         lastAutoUpdateCheck = Date()
         viewModel.checkForUpdates(installedApps: downloadManager.installedApps)
-        await GitHubSourceCenter.shared.refresh(
-            installedApps: downloadManager.installedApps,
-            storeApps: viewModel.displayApps
-        )
+        await GitHubSourceCenter.shared.refresh(installedApps: downloadManager.installedApps,
+                                                storeApps: viewModel.displayApps)
+        await BoundSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps)
     }
     func checkForPickerFailure(isPresented: Bool) {
         if !isPresented {
@@ -1038,13 +1040,15 @@ struct SettingsView: View {
     @AppStorage("kSourceRefreshDays") private var sourceRefreshDays: Int = 1
     @AppStorage("kUpdateCheckSeconds") private var updateCheckSeconds = 28800
     @AppStorage("kUpdateCheckSeconds2") private var updateCheckSeconds2 = 28800
-    @AppStorage("kSkipAutoCheckWithoutToken") private var skipAutoCheckWithoutToken = false
+    @AppStorage("kSkipRefreshWithoutToken") private var skipRefreshWithoutToken = true
+    @AppStorage("kStoreAutoRefresh") private var storeAutoRefresh = false
+    @AppStorage("kStoreRefreshSeconds") private var storeRefreshSeconds = 28800
     @AppStorage("kLoggingEnabled") private var loggingEnabled = true
     @AppStorage("kBackupAppBeforeUpdate") private var backupAppBeforeUpdate = false
     @AppStorage("kBackupFullSnapshot") private var backupFullSnapshot = false
     @ObservedObject var viewModel: AppStoreViewModel
     @EnvironmentObject var dm: DownloadManager
-    @AppStorage("kAutoCheckUpdates") private var autoCheckUpdates = true
+    @AppStorage("kAutoCheckUpdates") private var autoCheckUpdates = false
     @AppStorage("kIncludePrereleaseUpdates") private var includePrereleases = true
     @AppStorage("kGitHubToken") private var gitHubToken = ""
     @AppStorage("kAppLanguage") private var appLanguage = "system"
@@ -1052,6 +1056,7 @@ struct SettingsView: View {
     @ObservedObject var github = GitHubSourceCenter.shared
     @ObservedObject var provenance = GitHubProvenanceStore.shared
     @State private var showFolderImporter = false
+    @State private var folderPickError: String? = nil
     @State private var isPickingLiveContainer = false
     
     @State private var confirmReset = false
@@ -1094,18 +1099,37 @@ struct SettingsView: View {
                 if case .success(let url) = res { 
                     if pickingRootFolder {
                         dm.setRootFolder(url)
+                        if dm.customRootFolder == nil {
+                            folderPickError = L10n.t("无法访问该目录，请重新选择。", "Cannot access that folder, please pick another one.")
+                        }
                         pickingRootFolder = false
                     } else if isPickingLiveContainer {
-                        dm.setCustomFolder(url, forApps: true) 
-                        didSelectLiveContainer = true 
+                        dm.setCustomFolder(url, forApps: true)
+                        if dm.customLiveContainerFolder == nil {
+                            folderPickError = L10n.t("无法访问该目录，请重新选择。", "Cannot access that folder, please pick another one.")
+                        }
+                        didSelectLiveContainer = true
                     } else {
                         dm.setCustomFolder(url, forApps: false)
                     }
                 } else {
+                    // Cancelled: clear every picking flag so the picker can be opened again.
                     pickingRootFolder = false
+                    isPickingLiveContainer = false
                 }
             }
-            .onChange(of: showFolderImporter) { isPresented in 
+            .alert(folderPickError ?? "", isPresented: Binding(
+                get: { folderPickError != nil },
+                set: { if !$0 { folderPickError = nil } }
+            )) {
+                Button((L10n.t("知道了", "OK")), role: .cancel) { folderPickError = nil }
+            }
+            .onChange(of: showFolderImporter) { isPresented in
+                if !isPresented {
+                    pickingRootFolder = false
+                    isPickingLiveContainer = false
+                }
+
                 // Only run Help logic if we were picking for LiveContainer
                 if isPickingLiveContainer {
                     if !isPresented { 
@@ -1207,19 +1231,18 @@ struct SettingsView: View {
 
     @ViewBuilder private var storeSection: some View {
         Section(L10n.t("商店", "Store")) {
-            Toggle(L10n.t("自动刷新", "Refresh automatically"), isOn: $autoCheckUpdates)
-            Picker(L10n.t("自动刷新频率", "Refresh frequency"), selection: $updateCheckSeconds) {
+            Toggle(L10n.t("自动刷新", "Refresh automatically"), isOn: $storeAutoRefresh)
+            Picker(L10n.t("自动刷新频率", "Refresh frequency"), selection: $storeRefreshSeconds) {
                 Text(L10n.t("每 8 小时", "Every 8 hours")).tag(28800)
                 Text(L10n.t("每 16 小时", "Every 16 hours")).tag(57600)
                 Text(L10n.t("每 24 小时", "Every 24 hours")).tag(86400)
             }
-            .disabled(!autoCheckUpdates)
+            .disabled(!storeAutoRefresh)
             .onAppear {
-                if ![28800, 57600, 86400].contains(updateCheckSeconds) { updateCheckSeconds = 28800 }
+                if ![28800, 57600, 86400].contains(storeRefreshSeconds) { storeRefreshSeconds = 28800 }
             }
             Toggle(L10n.t("无 token 关闭自动刷新", "Skip automatic refresh without a token"),
-                   isOn: $skipAutoCheckWithoutToken)
-                .disabled(!autoCheckUpdates)
+                   isOn: $skipRefreshWithoutToken)
             Text(L10n.t("没有 GitHub Token 时，自动刷新容易触发限流（每小时 60 次）。",
                         "Without a GitHub token, automatic refresh hits the 60 requests/hour limit."))
                 .font(.caption).foregroundColor(.secondary)

@@ -525,7 +525,17 @@ class DownloadManager: NSObject, ObservableObject {
         return localURL.absoluteString
     }
     
+    /// Persisted `remote URL -> local path`. Files get normalised names (see didFinishDownloading),
+    /// so the file name alone cannot be used to find them again.
+    private var remoteLocalMap: [String: String] {
+        get { (UserDefaults.standard.dictionary(forKey: "kRemoteLocalMap") as? [String: String]) ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: "kRemoteLocalMap") }
+    }
+
     func getLocalFile(for url: URL) -> URL? {
+        if let path = remoteLocalMap[url.absoluteString], FileManager.default.fileExists(atPath: path) {
+            return URL(fileURLWithPath: path)
+        }
         var name = url.lastPathComponent
         if url.pathExtension.isEmpty { name += ".ipa" }
         
@@ -1504,6 +1514,13 @@ class DownloadManager: NSObject, ObservableObject {
         }
     }
 
+    /// When the installed build was created: the recorded release date, else the bundle's mtime.
+    func installDate(for app: LocalApp) -> Date? {
+        if let recorded = InstalledReleaseStore.shared.date(for: app.bundleID) { return recorded }
+        let plist = app.url.appendingPathComponent("Info.plist")
+        return (try? FileManager.default.attributesOfItem(atPath: plist.path)[.modificationDate]) as? Date
+    }
+
     /// The .ipa in the download folder that matches this app and its installed version.
     func ipaInDownloads(matching app: LocalApp) -> URL? {
         let fm = FileManager.default
@@ -2157,6 +2174,15 @@ extension DownloadManager: URLSessionDownloadDelegate {
                 if sourceURL.pathExtension.isEmpty {
                     finalName += ".ipa"
                 }
+                // Rolling-tag repos publish the same asset name every time ("swipt.ipa"). Give the
+                // file a version so downloads do not overwrite each other and the list stays readable.
+                let nameWithoutExtension = (finalName as NSString).deletingPathExtension
+                let looksVersioned = nameWithoutExtension.range(of: "[0-9]+\\.[0-9]+", options: .regularExpression) != nil
+                if !looksVersioned, finalName.lowercased().hasSuffix(".ipa"),
+                   let version = IPAValidation.shortVersion(in: stagingURL), !version.isEmpty {
+                    let cleanVersion = version.components(separatedBy: CharacterSet(charactersIn: "/\\:?%*|\"<>")).joined(separator: "_")
+                    finalName = "\(nameWithoutExtension)_\(cleanVersion).ipa"
+                }
                 
                 let finalURL = folder.appendingPathComponent(finalName)
                 if manager.fileExists(atPath: finalURL.path) { try manager.removeItem(at: finalURL) }
@@ -2166,6 +2192,9 @@ extension DownloadManager: URLSessionDownloadDelegate {
                 self.recordDownload(url: sourceURL, fileName: finalName, state: .finished, bytes: finishedSize)
                 // Remember where this file really came from; provenance/GitHub binding relies on it.
                 self.remoteURLsByLocalPath[finalURL.path] = sourceURL.absoluteString
+                var map = self.remoteLocalMap
+                map[sourceURL.absoluteString] = finalURL.path
+                self.remoteLocalMap = map
                 
                 self.sendNotification(title: L10n.t("下载完成", "Download complete"), body: L10n.t("\(finalName) 已下载。", "\(finalName) has been downloaded."), type: .success)
                 

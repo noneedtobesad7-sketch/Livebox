@@ -298,7 +298,7 @@ struct SavedRepo: Codable, Identifiable, Hashable, Sendable {
         self.cachedApps = nil
     }
     
-    init(folderName: String, children: [SavedRepo] = [], repoListURL: URL? = nil) {
+    init(folderName: String, children: [SavedRepo] = [], repoListURL: URL? = nil, isEnabled: Bool = true) {
         self.id = UUID().uuidString; self.name = folderName; self.url = nil; self.iconURL = nil; self.isEnabled = true; self.children = children; self.appCount = 0
         self.repoListURL = repoListURL
         self.cachedApps = nil
@@ -931,7 +931,9 @@ class AppStoreViewModel: ObservableObject {
             return
         }
         
-        savedRepos = [SavedRepo(folderName: "Recommended", children: children)]
+        // The bundled sources are numerous; leaving them on by default burns the hourly GitHub
+        // quota before the user even opens the store.
+        savedRepos = [SavedRepo(folderName: "Recommended", children: children, isEnabled: false)]
         saveRepos()
         Task { await fetchAllRepos() }
     }

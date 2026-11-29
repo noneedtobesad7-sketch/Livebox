@@ -180,6 +180,14 @@ struct InstalledAppsView: View {
     /// Newest .ipa we can download for this app: GitHub binding first, then the store entry.
     private func updateURL(for app: LocalApp) -> URL? {
         if let info = github.updates[app.bundleID] {
+            // Rolling-tag releases carry a date, not a version. If that release is not newer than
+            // what is installed, there is nothing to do - showing "Install" next to an old local
+            // file would just restart the same build.
+            if let published = info.publishedAt,
+               let installed = downloadManager.installDate(for: app),
+               published <= installed.addingTimeInterval(60) {
+                return nil
+            }
             return URL(string: info.downloadURL)
         }
         // Store fallback: only when the store actually has something newer, otherwise the row
@@ -319,6 +327,7 @@ struct InstalledAppsView: View {
                 ManualSourceSheet(app: app)
             }
             .task {
+                BoundSourceFeed.repair(viewModel: viewModel)
                 await github.refresh(installedApps: downloadManager.installedApps,
                                      storeApps: viewModel.displayApps)
                 await BoundSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps)
