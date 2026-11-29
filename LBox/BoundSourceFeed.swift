@@ -74,9 +74,9 @@ enum BoundSourceFeed {
     }
 
     /// Rebuilds `bound_feed.json` and refreshes the repository entry. Returns the app count.
-    @discardableResult
     private static var isSyncing = false
 
+    @discardableResult
     static func sync(viewModel: AppStoreViewModel, installedApps: [LocalApp]) async -> Int {
         // Two views can call sync at the same time; the awaits below used to interleave and both
         // inserted the feed as a new repository.
