@@ -136,6 +136,7 @@ struct SourcePreview: Equatable {
     let version: String
     let isPrerelease: Bool
     let assetName: String?
+    var publishedAt: Date? = nil
 }
 
 enum SourceState: String, Codable, Sendable {
@@ -703,7 +704,8 @@ final class GitHubSourceCenter: ObservableObject {
         return .ok(SourcePreview(
             version: latest.version,
             isPrerelease: latest.prerelease,
-            assetName: asset?.name
+            assetName: asset?.name,
+            publishedAt: latest.publishedDate
         ))
     }
 

@@ -23,6 +23,30 @@ enum BoundSourceFeed {
     private static var releaseCache: [String: (date: Date, releases: [GitHubRelease])] = [:]
     private static let cacheLifetime: TimeInterval = 6 * 3600
 
+    /// Resolved path of the generated feed, used to recognise the repo entry.
+    private static var feedPath: String {
+        fileURL.standardizedFileURL.path
+    }
+
+    private static func isFeedRepo(_ repo: SavedRepo) -> Bool {
+        guard let url = repo.url, url.isFileURL else { return false }
+        return url.standardizedFileURL.path == feedPath
+    }
+
+    /// Earlier builds could insert the feed twice (two syncs racing); keep one entry and enable it.
+    private static func dedupe(viewModel: AppStoreViewModel) {
+        let matches = viewModel.savedRepos.filter(isFeedRepo)
+        guard matches.count > 1 else { return }
+        let keep = matches.max(by: { ($0.cachedApps?.count ?? 0) < ($1.cachedApps?.count ?? 0) }) ?? matches[0]
+        let keepID = keep.id
+        viewModel.savedRepos.removeAll { isFeedRepo($0) && $0.id != keepID }
+        if let index = viewModel.savedRepos.firstIndex(where: { $0.id == keepID }) {
+            viewModel.savedRepos[index].isEnabled = true
+        }
+        viewModel.saveRepos()
+        Logger.shared.log("BoundSourceFeed: removed \(matches.count - 1) duplicate source entr(ies)")
+    }
+
     private static var fileURL: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -51,7 +75,15 @@ enum BoundSourceFeed {
 
     /// Rebuilds `bound_feed.json` and refreshes the repository entry. Returns the app count.
     @discardableResult
+    private static var isSyncing = false
+
     static func sync(viewModel: AppStoreViewModel, installedApps: [LocalApp]) async -> Int {
+        // Two views can call sync at the same time; the awaits below used to interleave and both
+        // inserted the feed as a new repository.
+        guard !isSyncing else { return 0 }
+        isSyncing = true
+        defer { isSyncing = false }
+
         let bindings = GitHubProvenanceStore.shared.sources.filter { $0.value.state == .confirmed }
         guard !bindings.isEmpty else { return 0 }
 
@@ -93,14 +125,17 @@ enum BoundSourceFeed {
     }
 
     private static func ensureRepo(viewModel: AppStoreViewModel, data: Data) async {
-        let target = fileURL.standardizedFileURL.absoluteString
-        if let existing = viewModel.savedRepos.first(where: {
-            $0.url?.standardizedFileURL.absoluteString == target
-        }) {
+        dedupe(viewModel: viewModel)
+
+        if let existing = viewModel.savedRepos.first(where: isFeedRepo) {
             await viewModel.fetchRepo(id: existing.id)
-            // sync() just rewrote the JSON, so re-inject unconditionally: the cache was only seeded
-            // once and the store kept showing the first snapshot forever.
+            // sync() just rewrote the JSON, so re-inject unconditionally.
             applyLocally(viewModel: viewModel, repoID: existing.id, data: data)
+            if let index = viewModel.savedRepos.firstIndex(where: { $0.id == existing.id }),
+               viewModel.savedRepos[index].isEnabled == false {
+                viewModel.savedRepos[index].isEnabled = true
+                viewModel.saveRepos()
+            }
             return
         }
 

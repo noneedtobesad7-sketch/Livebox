@@ -1612,6 +1612,13 @@ struct SourceCandidateRow: View {
 
 struct ManualSourceSheet: View {
     let app: LocalApp
+
+    /// Release date shown next to the preview (local time).
+    static let previewDate: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter
+    }()
     @ObservedObject var center = GitHubSourceCenter.shared
     @Environment(\.dismiss) private var dismiss
     @State private var link: String = ""
@@ -1662,6 +1669,11 @@ struct ManualSourceSheet: View {
                             .font(.subheadline)
                         if let assetName = preview.assetName {
                             Text(assetName)
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                        if let published = preview.publishedAt {
+                            Text(Self.previewDate.string(from: published))
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }
