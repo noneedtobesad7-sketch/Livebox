@@ -352,16 +352,26 @@ class DownloadManager: NSObject, ObservableObject {
     }
 
     /// Folder that keeps one copy of the newest .ipa per app (same place as backups now).
-    var ipaArchiveDirectory: URL {
-        let folder = backupDirectory
-        if !FileManager.default.fileExists(atPath: folder.path) {
-            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        }
+    /// Downloads kept by "保留最新下载 ipa".
+    var ipaArchiveDirectory: URL { backupSubdirectory("latest") }
+
+    /// Current build kept by "更新前备份当前 ipa".
+    var ipaCurrentBackupDirectory: URL { backupSubdirectory("current") }
+
+    private func backupSubdirectory(_ name: String) -> URL {
+        let folder = backupDirectory.appendingPathComponent(name, isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return folder
     }
     
     func archiveIPA(at source: URL, appName: String, version: String?, isPrerelease: Bool = false) {
         guard isAutoArchivingIPAs else { return }
+        copyIPA(source, into: ipaArchiveDirectory, appName: appName, version: version,
+                keeping: max(1, keepLatestIPACount))
+    }
+
+    /// Copies `source` into `folder` and keeps only the newest `keeping` files of that app.
+    private func copyIPA(_ source: URL, into folder: URL, appName: String, version: String?, keeping: Int) {
         guard source.pathExtension.lowercased() == "ipa" else { return }
         let fm = FileManager.default
         guard fm.fileExists(atPath: source.path) else { return }
@@ -370,28 +380,26 @@ class DownloadManager: NSObject, ObservableObject {
         let safeName = appName.components(separatedBy: invalid).joined(separator: "_")
         let rawVersion = (version?.isEmpty == false) ? version! : "unknown"
         let safeVersion = rawVersion.components(separatedBy: invalid).joined(separator: "_")
-        let dest = ipaArchiveDirectory.appendingPathComponent("\(safeName)_\(safeVersion).ipa")
+        let dest = folder.appendingPathComponent("\(safeName)_\(safeVersion).ipa")
 
-        // Copy first: deleting the previous build before the new copy succeeded used to lose the
-        // archive when the copy failed.
         if dest.path != source.path {
             try? fm.removeItem(at: dest)
             do {
                 try fm.copyItem(at: source, to: dest)
             } catch {
-                Logger.shared.error("Archive: copy failed for \(dest.lastPathComponent) - \(error.localizedDescription)")
+                Logger.shared.error("Backup: copy failed for \(dest.lastPathComponent) - \(error.localizedDescription)")
                 return
             }
         }
-        Logger.shared.log("Archive: \(dest.lastPathComponent)")
-        pruneArchive(appName: safeName, keeping: max(1, keepLatestIPACount))
+        Logger.shared.log("Backup: \(folder.lastPathComponent)/\(dest.lastPathComponent)")
+        pruneArchive(appName: safeName, keeping: keeping, in: folder)
     }
 
     /// Keeps the newest `keeping` files for one app (by modification date).
-    private func pruneArchive(appName: String, keeping: Int) {
+    private func pruneArchive(appName: String, keeping: Int, in folder: URL) {
         let fm = FileManager.default
         guard let items = try? fm.contentsOfDirectory(
-            at: ipaArchiveDirectory,
+            at: folder,
             includingPropertiesForKeys: [.contentModificationDateKey]
         ) else { return }
         let mine = items.filter { item in
@@ -891,6 +899,25 @@ class DownloadManager: NSObject, ObservableObject {
         }
         ensureStorageSubfolders()
         migrateOldSnapshots()
+        migrateLooseBackups()
+    }
+
+    /// 2.1.x kept archived ipas directly in `ipa_backups/`; they now live in `ipa_backups/latest/`.
+    private func migrateLooseBackups() {
+        let key = "kBackupsSplitApplied"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        UserDefaults.standard.set(true, forKey: key)
+        let fm = FileManager.default
+        guard let items = try? fm.contentsOfDirectory(at: backupDirectory,
+                                                     includingPropertiesForKeys: [.isDirectoryKey]) else { return }
+        var moved = 0
+        for item in items where item.pathExtension.lowercased() == "ipa" {
+            let destination = ipaArchiveDirectory.appendingPathComponent(item.lastPathComponent)
+            if !fm.fileExists(atPath: destination.path), (try? fm.moveItem(at: item, to: destination)) != nil {
+                moved += 1
+            }
+        }
+        if moved > 0 { Logger.shared.log("Migration: moved \(moved) archive(s) into latest/") }
     }
 
     /// 2.0.x kept full snapshots as `ipa_backups/<UUID>/`; they now live in `ipa_fullsnapshots/`.
@@ -1241,7 +1268,7 @@ class DownloadManager: NSObject, ObservableObject {
         let downloads = listFiles(in: currentDownloadFolder)
         self.fileList = downloads
         self.downloadFiles = downloads
-        self.backupFiles = listFiles(in: backupDirectory)
+        self.backupFiles = listFiles(in: ipaArchiveDirectory) + listFiles(in: ipaCurrentBackupDirectory)
         self.backupsSizeBytes = folderSize(backupDirectory)
         self.snapshotsSizeBytes = folderSize(fullSnapshotDirectory)
     }
@@ -1273,7 +1300,9 @@ class DownloadManager: NSObject, ObservableObject {
     }
 
     func clearBackups() {
-        for url in backupFiles { try? FileManager.default.removeItem(at: url) }
+        for url in listFiles(in: ipaArchiveDirectory) + listFiles(in: ipaCurrentBackupDirectory) {
+            try? FileManager.default.removeItem(at: url)
+        }
         refreshFileList()
     }
     
@@ -1514,6 +1543,13 @@ class DownloadManager: NSObject, ObservableObject {
         }
     }
 
+    /// True when a downloaded .ipa is older than the release that is being offered.
+    func isLocalIPAStale(_ file: URL, than releaseDate: Date?) -> Bool {
+        guard let releaseDate else { return false }
+        let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+        return modified < releaseDate.addingTimeInterval(-60)
+    }
+
     /// When the installed build was created: the recorded release date, else the bundle's mtime.
     func installDate(for app: LocalApp) -> Date? {
         var dates: [Date] = []
@@ -1555,9 +1591,8 @@ class DownloadManager: NSObject, ObservableObject {
     func backupCurrentIPABeforeUpdate(_ app: LocalApp) -> Bool {
         guard backupIPABeforeUpdate else { return true }
         guard let ipa = ipaInDownloads(matching: app) else { return false }
-        archiveIPA(at: ipa, appName: app.name, version: app.version)
-        pruneArchive(appName: app.name.components(separatedBy: CharacterSet(charactersIn: "/\\:?%*|\"<>")).joined(separator: "_"),
-                     keeping: max(1, backupIPACount))
+        copyIPA(ipa, into: ipaCurrentBackupDirectory, appName: app.name,
+                version: app.version, keeping: max(1, backupIPACount))
         return true
     }
 
@@ -1646,8 +1681,9 @@ class DownloadManager: NSObject, ObservableObject {
 
     func ipaBackups(for app: LocalApp) -> [URL] {
         let fm = FileManager.default
-        let items = (try? fm.contentsOfDirectory(at: ipaArchiveDirectory,
-                                                includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        let items = [ipaArchiveDirectory, ipaCurrentBackupDirectory].flatMap {
+            (try? fm.contentsOfDirectory(at: $0, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        }
         return items.filter { $0.lastPathComponent.hasPrefix(app.name + "_") && $0.pathExtension.lowercased() == "ipa" }
             .sorted {
                 let l = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast

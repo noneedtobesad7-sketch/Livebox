@@ -613,9 +613,8 @@ class AppStoreViewModel: ObservableObject {
         let key = "kRecommendedOffApplied"
         guard !UserDefaults.standard.bool(forKey: key) else { return }
         var changed = false
-        for index in savedRepos.indices where savedRepos[index].isFolder
-            && savedRepos[index].name == "Recommended"
-            && savedRepos[index].isEnabled {
+        for index in savedRepos.indices where savedRepos[index].isEnabled
+            && savedRepos[index].name == "Recommended" {
             savedRepos[index].isEnabled = false
             changed = true
         }

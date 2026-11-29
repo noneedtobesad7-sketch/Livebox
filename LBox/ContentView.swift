@@ -1277,30 +1277,36 @@ struct SettingsView: View {
 
             Toggle(L10n.t("保留最新下载 ipa", "Keep the newest downloaded .ipa"),
                    isOn: $dm.isAutoArchivingIPAs)
-            Picker(L10n.t("保留份数（同一 App 的最新几个版本）", "Copies (newest versions of one app)"), selection: $dm.keepLatestIPACount) {
+            Picker(L10n.t("保留份数", "Copies"), selection: $dm.keepLatestIPACount) {
                 Text(L10n.t("1 份", "1 copy")).tag(1)
                 Text(L10n.t("2 份", "2 copies")).tag(2)
                 Text(L10n.t("3 份", "3 copies")).tag(3)
             }
             .disabled(!dm.isAutoArchivingIPAs)
+            Text(L10n.t("下载后保留几个最新 ipa，超出先删旧", "How many downloaded ipas to keep; oldest removed first"))
+                .font(.caption2).foregroundColor(.secondary)
 
             Toggle(L10n.t("更新前备份当前 ipa", "Back up the current .ipa before updating"),
                    isOn: $dm.backupIPABeforeUpdate)
-            Picker(L10n.t("备份份数（同一 App 更新前的旧 ipa）", "Copies (old .ipa files of one app)"), selection: $dm.backupIPACount) {
+            Picker(L10n.t("备份份数", "Backup copies"), selection: $dm.backupIPACount) {
                 Text(L10n.t("1 份", "1 copy")).tag(1)
                 Text(L10n.t("2 份", "2 copies")).tag(2)
                 Text(L10n.t("3 份", "3 copies")).tag(3)
             }
             .disabled(!dm.backupIPABeforeUpdate)
+            Text(L10n.t("更新前备份几个当前 ipa，超出先删旧", "How many current ipas to back up; oldest removed first"))
+                .font(.caption2).foregroundColor(.secondary)
 
             Toggle(L10n.t("更新前备份当前完整快照", "Back up a full snapshot before updating"),
                    isOn: $dm.fullSnapshotBeforeUpdate)
-            Picker(L10n.t("备份份数（同一 App 更新前的完整快照）", "Copies (full snapshots of one app)"), selection: $dm.snapshotCount) {
+            Picker(L10n.t("备份份数", "Backup copies"), selection: $dm.snapshotCount) {
                 Text(L10n.t("1 份", "1 copy")).tag(1)
                 Text(L10n.t("2 份", "2 copies")).tag(2)
                 Text(L10n.t("3 份", "3 copies")).tag(3)
             }
             .disabled(!dm.fullSnapshotBeforeUpdate)
+            Text(L10n.t("更新前备份几个完整快照，超出先删旧", "How many full snapshots to keep; oldest removed first"))
+                .font(.caption2).foregroundColor(.secondary)
             Text(L10n.t("完整快照同时复制 .app 和数据容器；数据只对在 LiveContainer 里运行过、有数据容器的 App 生效。",
                         "A full snapshot copies the .app and its data container; data exists only for apps that have run inside LiveContainer."))
                 .font(.caption).foregroundColor(.secondary)

@@ -443,6 +443,7 @@ struct InstalledAppsView: View {
                         app: app,
                         filter: filter,
                         updateURL: updateURL(for: app),
+                        updatePublishedAt: github.updates[app.bundleID]?.publishedAt,
                         candidate: github.candidate(for: app.bundleID),
                         onDownload: { downloadManager.startDownload(url: $0) },
                         onInstall: { file in
@@ -719,6 +720,7 @@ struct InstalledAppRow: View {
     let app: LocalApp
     let filter: AppsFilter
     let updateURL: URL?
+    let updatePublishedAt: Date?
     let candidate: SourceCandidate?
     let onDownload: (URL) -> Void
     let onInstall: (URL) -> Void
@@ -795,9 +797,16 @@ struct InstalledAppRow: View {
                     EmptyView()
                 }
             } else if let local = downloadManager.getLocalFile(for: url) {
-                Button((L10n.t("安装", "Install"))) { onInstall(local) }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
+                if downloadManager.isLocalIPAStale(local, than: updatePublishedAt) {
+                    // The local copy predates the offered release: downloading is the useful action.
+                    Button((L10n.t("下载", "Download"))) { onDownload(url) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                } else {
+                    Button((L10n.t("安装", "Install"))) { onInstall(local) }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                }
             } else {
                 Button((L10n.t("下载", "Download"))) { onDownload(url) }
                     .buttonStyle(.bordered)
