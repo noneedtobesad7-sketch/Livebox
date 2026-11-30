@@ -2232,6 +2232,11 @@ extension DownloadManager: URLSessionDownloadDelegate {
         Task { @MainActor in
             do {
                 let manager = FileManager.default
+                // A security-scoped bookmark can stop resolving after an overwrite install or in a
+                // second scene; re-acquire before writing so the move does not fail with "no permission".
+                if let root = self.customRootFolder {
+                    _ = root.startAccessingSecurityScopedResource()
+                }
                 let folder = self.currentDownloadFolder
                 if !manager.fileExists(atPath: folder.path) {
                     try manager.createDirectory(at: folder, withIntermediateDirectories: true)

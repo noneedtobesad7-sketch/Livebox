@@ -1520,7 +1520,7 @@ struct RepoManagementView: View {
         .navigationTitle("Repos")
         .toolbar { ToolbarItem(placement: .navigationBarTrailing) { HStack {
                     if !isReadOnly {
-                        Button(editMode?.wrappedValue == .active ? "Done" : "Edit") {
+                        Button(editMode?.wrappedValue == .active ? L10n.t("完成", "Done") : L10n.t("编辑", "Edit")) {
                             var transaction = Transaction()
                             transaction.disablesAnimations = true
                             withTransaction(transaction) {
