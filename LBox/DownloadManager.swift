@@ -928,7 +928,10 @@ class DownloadManager: NSObject, ObservableObject {
         var moved: [String: String] = [:]
         for item in items {
             guard (try? item.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else { continue }
-            let destination = fullSnapshotDirectory.appendingPathComponent(item.lastPathComponent, isDirectory: true)
+            let name = item.lastPathComponent
+            // latest/ and current/ are ipa backup folders, not snapshots.
+            guard name != "latest", name != "current", name.count >= 30, name.contains("-") else { continue }
+            let destination = fullSnapshotDirectory.appendingPathComponent(name, isDirectory: true)
             guard !fm.fileExists(atPath: destination.path) else { continue }
             if (try? fm.moveItem(at: item, to: destination)) != nil {
                 moved[item.path] = destination.path
@@ -1650,6 +1653,19 @@ class DownloadManager: NSObject, ObservableObject {
             let r = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
             return l > r
         }
+    }
+
+    func listLatestBackups() -> [URL] { listFiles(in: ipaArchiveDirectory) }
+    func listCurrentBackups() -> [URL] { listFiles(in: ipaCurrentBackupDirectory) }
+
+    func clearLatestBackups() {
+        for url in listLatestBackups() { try? FileManager.default.removeItem(at: url) }
+        refreshFileList()
+    }
+
+    func clearCurrentBackups() {
+        for url in listCurrentBackups() { try? FileManager.default.removeItem(at: url) }
+        refreshFileList()
     }
 
     /// Every full snapshot folder, newest first (used by the download manager tab).

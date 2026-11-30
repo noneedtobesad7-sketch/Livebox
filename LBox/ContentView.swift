@@ -651,6 +651,33 @@ struct DirectDownloadView: View {
                       "Loc: \(folder) · \(label) · \(size)")
     }
 
+    /// One labelled group of ipa backups (latest/ or current/).
+    @ViewBuilder
+    private func backupGroup(title: String, files: [URL]) -> some View {
+        Text(title)
+            .font(.caption)
+            .foregroundColor(.secondary)
+        if files.isEmpty {
+            Text(L10n.t("暂无文件", "No files"))
+                .font(.caption2)
+                .foregroundColor(.secondary)
+        } else {
+            ForEach(files, id: \.self) { file in
+                FileRow(localURL: file, onInstall: { url in
+                    guard LCEnvironment.canInstallInPlace else {
+                        installBlocked = true
+                        return
+                    }
+                    if let problem = IPAValidation.problem(with: url) {
+                        installProblem = problem
+                        return
+                    }
+                    Task { _ = await downloadManager.handOffToLiveContainer(url) }
+                })
+            }
+        }
+    }
+
     private var activeFiles: [URL] {
         switch fileScope {
         case .downloads: return downloadManager.downloadFiles
@@ -714,26 +741,33 @@ struct DirectDownloadView: View {
                     .pickerStyle(.segmented)
                     .labelsHidden()
 
-                    ForEach(visibleFiles, id: \.self) { file in
-                        FileRow(localURL: file, onRename: {
-                            renamingFile = file
-                            newFileName = file.lastPathComponent
-                        }, onInstall: { url in
-                            guard LCEnvironment.canInstallInPlace else {
-                                installBlocked = true
-                                return
-                            }
-                            if let problem = IPAValidation.problem(with: url) {
-                                installProblem = problem
-                                return
-                            }
-                            Task {
-                                let handedOff = await downloadManager.handOffToLiveContainer(url)
-                                if handedOff { downloadManager.watchNewInstalls() }
-                            }
-                        })
+                    if fileScope == .backups {
+                        backupGroup(title: L10n.t("保留最新下载 ipa", "Latest downloads"),
+                                    files: downloadManager.listLatestBackups())
+                        backupGroup(title: L10n.t("更新前备份当前 ipa", "Backups of the current build"),
+                                    files: downloadManager.listCurrentBackups())
+                    } else {
+                        ForEach(visibleFiles, id: \.self) { file in
+                            FileRow(localURL: file, onRename: {
+                                renamingFile = file
+                                newFileName = file.lastPathComponent
+                            }, onInstall: { url in
+                                guard LCEnvironment.canInstallInPlace else {
+                                    installBlocked = true
+                                    return
+                                }
+                                if let problem = IPAValidation.problem(with: url) {
+                                    installProblem = problem
+                                    return
+                                }
+                                Task {
+                                    let handedOff = await downloadManager.handOffToLiveContainer(url)
+                                    if handedOff { downloadManager.watchNewInstalls() }
+                                }
+                            })
+                        }
+                        .onDelete { idx in idx.forEach { downloadManager.deleteFile(activeFiles[$0]) } }
                     }
-                    .onDelete { idx in idx.forEach { downloadManager.deleteFile(activeFiles[$0]) } }
 
                     if activeFiles.count > 3 {
                         Button(showAllFiles ? L10n.t("只看最新 3 项", "Show newest 3 only")
@@ -1209,7 +1243,11 @@ struct SettingsView: View {
             }
             Text(L10n.t("下载：\(dm.storageRootDisplayName)/ipa_downloads", "Downloads: \(dm.storageRootDisplayName)/ipa_downloads"))
                 .font(.caption).foregroundColor(.secondary)
-            Text(L10n.t("备份：\(dm.storageRootDisplayName)/ipa_backups", "Backups: \(dm.storageRootDisplayName)/ipa_backups"))
+            Text(L10n.t("备份（保留最新下载）：\(dm.storageRootDisplayName)/ipa_backups/latest",
+                        "Backups (latest downloads): \(dm.storageRootDisplayName)/ipa_backups/latest"))
+                .font(.caption).foregroundColor(.secondary)
+            Text(L10n.t("备份（更新前当前版本）：\(dm.storageRootDisplayName)/ipa_backups/current",
+                        "Backups (current build): \(dm.storageRootDisplayName)/ipa_backups/current"))
                 .font(.caption).foregroundColor(.secondary)
             Text(L10n.t("完整快照：\(dm.storageRootDisplayName)/ipa_fullsnapshots", "Snapshots: \(dm.storageRootDisplayName)/ipa_fullsnapshots"))
                 .font(.caption).foregroundColor(.secondary)
@@ -1277,36 +1315,33 @@ struct SettingsView: View {
 
             Toggle(L10n.t("保留最新下载 ipa", "Keep the newest downloaded .ipa"),
                    isOn: $dm.isAutoArchivingIPAs)
-            Picker(L10n.t("保留份数", "Copies"), selection: $dm.keepLatestIPACount) {
+            Picker(L10n.t("保留份数（每个 app 的份数，超出先删旧）", "Copies per app, oldest removed first"), selection: $dm.keepLatestIPACount) {
                 Text(L10n.t("1 份", "1 copy")).tag(1)
                 Text(L10n.t("2 份", "2 copies")).tag(2)
                 Text(L10n.t("3 份", "3 copies")).tag(3)
             }
             .disabled(!dm.isAutoArchivingIPAs)
-            Text(L10n.t("下载后保留几个最新 ipa，超出先删旧", "How many downloaded ipas to keep; oldest removed first"))
-                .font(.caption2).foregroundColor(.secondary)
+
 
             Toggle(L10n.t("更新前备份当前 ipa", "Back up the current .ipa before updating"),
                    isOn: $dm.backupIPABeforeUpdate)
-            Picker(L10n.t("备份份数", "Backup copies"), selection: $dm.backupIPACount) {
+            Picker(L10n.t("备份份数（当前 app 的份数，超出先删旧）", "Copies per app, oldest removed first"), selection: $dm.backupIPACount) {
                 Text(L10n.t("1 份", "1 copy")).tag(1)
                 Text(L10n.t("2 份", "2 copies")).tag(2)
                 Text(L10n.t("3 份", "3 copies")).tag(3)
             }
             .disabled(!dm.backupIPABeforeUpdate)
-            Text(L10n.t("更新前备份几个当前 ipa，超出先删旧", "How many current ipas to back up; oldest removed first"))
-                .font(.caption2).foregroundColor(.secondary)
+
 
             Toggle(L10n.t("更新前备份当前完整快照", "Back up a full snapshot before updating"),
                    isOn: $dm.fullSnapshotBeforeUpdate)
-            Picker(L10n.t("备份份数", "Backup copies"), selection: $dm.snapshotCount) {
+            Picker(L10n.t("备份份数（当前 app 的份数，超出先删旧）", "Copies per app, oldest removed first"), selection: $dm.snapshotCount) {
                 Text(L10n.t("1 份", "1 copy")).tag(1)
                 Text(L10n.t("2 份", "2 copies")).tag(2)
                 Text(L10n.t("3 份", "3 copies")).tag(3)
             }
             .disabled(!dm.fullSnapshotBeforeUpdate)
-            Text(L10n.t("更新前备份几个完整快照，超出先删旧", "How many full snapshots to keep; oldest removed first"))
-                .font(.caption2).foregroundColor(.secondary)
+
             Text(L10n.t("完整快照同时复制 .app 和数据容器；数据只对在 LiveContainer 里运行过、有数据容器的 App 生效。",
                         "A full snapshot copies the .app and its data container; data exists only for apps that have run inside LiveContainer."))
                 .font(.caption).foregroundColor(.secondary)

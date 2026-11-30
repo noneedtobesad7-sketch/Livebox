@@ -611,18 +611,19 @@ class AppStoreViewModel: ObservableObject {
     /// Runs once per install so an intentional "on" is never overridden afterwards.
     private func applyRecommendedOffOnce() {
         let key = "kRecommendedOffApplied"
-        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        let already = UserDefaults.standard.bool(forKey: key)
+        let bundledNames = ["recommended", "推荐", "推荐源"]
         var changed = false
         for index in savedRepos.indices where savedRepos[index].isEnabled
-            && savedRepos[index].name == "Recommended" {
+            && bundledNames.contains(savedRepos[index].name.lowercased()) {
             savedRepos[index].isEnabled = false
             changed = true
         }
-        UserDefaults.standard.set(true, forKey: key)
         if changed {
             saveRepos()
-            Logger.shared.log("Repos: bundled folders disabled by default")
+            Logger.shared.log("Repos: bundled source folder disabled")
         }
+        if !already { UserDefaults.standard.set(true, forKey: key) }
     }
 
     func getEnabledLeafRepos() -> [SavedRepo] {
