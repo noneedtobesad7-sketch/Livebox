@@ -610,14 +610,29 @@ class AppStoreViewModel: ObservableObject {
     /// The bundled sources can be numerous; leave them off until the user asks for them.
     /// Runs once per install so an intentional "on" is never overridden afterwards.
     private func applyRecommendedOffOnce() {
-        let key = "kRecommendedOffApplied"
+        let key = "kBuiltinsOffAppliedV2"
         let already = UserDefaults.standard.bool(forKey: key)
         let bundledNames = ["recommended", "推荐", "推荐源"]
         var changed = false
-        for index in savedRepos.indices where savedRepos[index].isEnabled
-            && bundledNames.contains(savedRepos[index].name.lowercased()) {
-            savedRepos[index].isEnabled = false
-            changed = true
+        // The bundled list can also be seeded as four top-level repos (no folder), so match the
+        // URLs from default_repos.csv as well.
+        var bundledURLs = Set<String>()
+        if let path = Bundle.main.path(forResource: "default_repos", ofType: "csv"),
+           let text = try? String(contentsOfFile: path, encoding: .utf8) {
+            for line in text.components(separatedBy: .newlines) {
+                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty, !trimmed.hasPrefix("#") else { continue }
+                bundledURLs.insert(trimmed)
+            }
+        }
+        for index in savedRepos.indices where savedRepos[index].isEnabled {
+            let name = savedRepos[index].name.lowercased()
+            let url = savedRepos[index].url?.absoluteString ?? ""
+            if bundledNames.contains(name) || bundledURLs.contains(url)
+                || bundledURLs.contains(url.hasSuffix("/") ? String(url.dropLast()) : url) {
+                savedRepos[index].isEnabled = false
+                changed = true
+            }
         }
         if changed {
             saveRepos()

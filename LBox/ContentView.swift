@@ -635,13 +635,21 @@ struct DirectDownloadView: View {
 
     /// "Loc: ipa_downloads · 12 files · 1.2 GB" for the active tab.
     private var footerSummary: String {
-        let folder = fileScope == .downloads ? "ipa_downloads"
-            : (fileScope == .backups ? "ipa_backups" : "ipa_fullsnapshots")
+        let folder: String
         let bytes: Int64
         switch fileScope {
-        case .downloads: bytes = downloadManager.downloadsSizeBytes
-        case .backups: bytes = downloadManager.snapshotsSizeBytes
-        case .snapshots: bytes = downloadManager.snapshotsSizeBytes
+        case .downloads:
+            folder = "ipa_downloads"
+            bytes = downloadManager.downloadsSizeBytes
+        case .latest:
+            folder = "ipa_backups/latest"
+            bytes = downloadManager.backupsSizeBytes
+        case .current:
+            folder = "ipa_backups/current"
+            bytes = downloadManager.backupsSizeBytes
+        case .snapshots:
+            folder = "ipa_fullsnapshots"
+            bytes = downloadManager.snapshotsSizeBytes
         }
         let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
         let label = fileScope == .snapshots
@@ -681,7 +689,8 @@ struct DirectDownloadView: View {
     private var activeFiles: [URL] {
         switch fileScope {
         case .downloads: return downloadManager.downloadFiles
-        case .backups: return downloadManager.backupFiles
+        case .latest: return downloadManager.listLatestBackups()
+        case .current: return downloadManager.listCurrentBackups()
         case .snapshots: return downloadManager.snapshotFolders()
         }
     }
@@ -734,40 +743,34 @@ struct DirectDownloadView: View {
 
                 Section {
                     Picker("", selection: $fileScope) {
-                        Text(L10n.t("下载目录", "Downloads")).tag(FileScope.downloads)
-                        Text(L10n.t("IPA 备份", "IPA backups")).tag(FileScope.backups)
-                        Text(L10n.t("完整快照", "Snapshots")).tag(FileScope.snapshots)
+                        Text(L10n.t("下载", "Downloads")).tag(FileScope.downloads)
+                        Text(L10n.t("保留", "Latest")).tag(FileScope.latest)
+                        Text(L10n.t("备份", "Backups")).tag(FileScope.current)
+                        Text(L10n.t("快照", "Snapshots")).tag(FileScope.snapshots)
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
 
-                    if fileScope == .backups {
-                        backupGroup(title: L10n.t("保留最新下载 ipa", "Latest downloads"),
-                                    files: downloadManager.listLatestBackups())
-                        backupGroup(title: L10n.t("更新前备份当前 ipa", "Backups of the current build"),
-                                    files: downloadManager.listCurrentBackups())
-                    } else {
-                        ForEach(visibleFiles, id: \.self) { file in
-                            FileRow(localURL: file, onRename: {
-                                renamingFile = file
-                                newFileName = file.lastPathComponent
-                            }, onInstall: { url in
-                                guard LCEnvironment.canInstallInPlace else {
-                                    installBlocked = true
-                                    return
-                                }
-                                if let problem = IPAValidation.problem(with: url) {
-                                    installProblem = problem
-                                    return
-                                }
-                                Task {
-                                    let handedOff = await downloadManager.handOffToLiveContainer(url)
-                                    if handedOff { downloadManager.watchNewInstalls() }
-                                }
-                            })
-                        }
-                        .onDelete { idx in idx.forEach { downloadManager.deleteFile(activeFiles[$0]) } }
+                    ForEach(visibleFiles, id: \.self) { file in
+                        FileRow(localURL: file, onRename: {
+                            renamingFile = file
+                            newFileName = file.lastPathComponent
+                        }, onInstall: { url in
+                            guard LCEnvironment.canInstallInPlace else {
+                                installBlocked = true
+                                return
+                            }
+                            if let problem = IPAValidation.problem(with: url) {
+                                installProblem = problem
+                                return
+                            }
+                            Task {
+                                let handedOff = await downloadManager.handOffToLiveContainer(url)
+                                if handedOff { downloadManager.watchNewInstalls() }
+                            }
+                        })
                     }
+                    .onDelete { idx in idx.forEach { downloadManager.deleteFile(visibleFiles[$0]) } }
 
                     if activeFiles.count > 3 {
                         Button(showAllFiles ? L10n.t("只看最新 3 项", "Show newest 3 only")
@@ -779,7 +782,8 @@ struct DirectDownloadView: View {
                         Button(role: .destructive) {
                             switch fileScope {
                             case .downloads: downloadManager.clearDownloads()
-                            case .backups: downloadManager.clearBackups()
+                            case .latest: downloadManager.clearLatestBackups()
+                            case .current: downloadManager.clearCurrentBackups()
                             case .snapshots: downloadManager.clearSnapshots()
                             }
                         } label: {
@@ -1241,13 +1245,13 @@ struct SettingsView: View {
                     showFolderImporter = true
                 }
             }
-            Text(L10n.t("下载：\(dm.storageRootDisplayName)/ipa_downloads", "Downloads: \(dm.storageRootDisplayName)/ipa_downloads"))
+            Text(L10n.t("下载目录：\(dm.storageRootDisplayName)/ipa_downloads", "Downloads: \(dm.storageRootDisplayName)/ipa_downloads"))
                 .font(.caption).foregroundColor(.secondary)
-            Text(L10n.t("备份（保留最新下载）：\(dm.storageRootDisplayName)/ipa_backups/latest",
-                        "Backups (latest downloads): \(dm.storageRootDisplayName)/ipa_backups/latest"))
+            Text(L10n.t("保留目录：\(dm.storageRootDisplayName)/ipa_backups/latest", "Latest: \(dm.storageRootDisplayName)/ipa_backups/latest"))
                 .font(.caption).foregroundColor(.secondary)
-            Text(L10n.t("备份（更新前当前版本）：\(dm.storageRootDisplayName)/ipa_backups/current",
-                        "Backups (current build): \(dm.storageRootDisplayName)/ipa_backups/current"))
+            Text(L10n.t("备份目录：\(dm.storageRootDisplayName)/ipa_backups/current", "Backups: \(dm.storageRootDisplayName)/ipa_backups/current"))
+                .font(.caption).foregroundColor(.secondary)
+            Text(L10n.t("快照目录：\(dm.storageRootDisplayName)/ipa_fullsnapshots", "Snapshots: \(dm.storageRootDisplayName)/ipa_fullsnapshots"))
                 .font(.caption).foregroundColor(.secondary)
             Text(L10n.t("完整快照：\(dm.storageRootDisplayName)/ipa_fullsnapshots", "Snapshots: \(dm.storageRootDisplayName)/ipa_fullsnapshots"))
                 .font(.caption).foregroundColor(.secondary)
@@ -1514,7 +1518,8 @@ struct RepoManagementView: View {
             }.onDelete { offsets in if isReadOnly { return }; offsets.forEach { index in if index < displayedRepos.count { viewModel.deleteRepo(id: displayedRepos[index].id) } } }
         }
         .navigationTitle("Repos")
-        .toolbar { ToolbarItem(placement: .navigationBarTrailing) { HStack { if !isReadOnly { EditButton(); Button(action: { showAdd = true }) { Image(systemName: "plus") } } } } }
+        .toolbar { ToolbarItem(placement: .navigationBarTrailing) { HStack { if !isReadOnly { EditButton(); Button(action: { showAdd = true }) { Image(systemName: "plus") } } }
+                .transaction { $0.animation = nil } } }
         .sheet(isPresented: $showAdd) { AddRepoSheet(viewModel: viewModel, parentID: parentID) }
         .sheet(isPresented: $showMoveSheet) { if let m = pendingMoveRepo { MoveRepoSheet(itemToMove: m, viewModel: viewModel) } }
         .alert("Rename Folder", isPresented: $showRenameAlert) { TextField("New Name", text: $renameText); Button("Cancel", role: .cancel) { pendingRenameRepo = nil }; Button("Save") { if let r = pendingRenameRepo { viewModel.renameRepo(id: r.id, newName: renameText) }; pendingRenameRepo = nil } }
@@ -1862,6 +1867,7 @@ struct BindingImportSheet: View {
 /// Which folder the Downloads tab is listing.
 enum FileScope: Hashable {
     case downloads
-    case backups
+    case latest
+    case current
     case snapshots
 }
