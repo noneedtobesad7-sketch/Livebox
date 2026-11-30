@@ -1253,7 +1253,6 @@ struct SettingsView: View {
                 .font(.caption).foregroundColor(.secondary)
             Text(L10n.t("快照目录：\(dm.storageRootDisplayName)/ipa_fullsnapshots", "Snapshots: \(dm.storageRootDisplayName)/ipa_fullsnapshots"))
                 .font(.caption).foregroundColor(.secondary)
-            Text(L10n.t("完整快照：\(dm.storageRootDisplayName)/ipa_fullsnapshots", "Snapshots: \(dm.storageRootDisplayName)/ipa_fullsnapshots"))
                 .font(.caption).foregroundColor(.secondary)
         }
     }
@@ -1482,6 +1481,7 @@ struct SettingsView: View {
 
 // [RepoManagementView and helpers preserved]
 struct RepoManagementView: View {
+    @Environment(\.editMode) private var editMode
     @ObservedObject var viewModel: AppStoreViewModel; let parentID: String?
     @State private var showAdd = false; @State private var showCopyAlert = false; @State private var pendingCopyRepo: SavedRepo? = nil; @State private var copyMode: CopyMode = .json
     @State private var showRenameAlert = false; @State private var renameText = ""; @State private var pendingRenameRepo: SavedRepo? = nil; @State private var showMoveSheet = false; @State private var pendingMoveRepo: SavedRepo? = nil
@@ -1518,8 +1518,18 @@ struct RepoManagementView: View {
             }.onDelete { offsets in if isReadOnly { return }; offsets.forEach { index in if index < displayedRepos.count { viewModel.deleteRepo(id: displayedRepos[index].id) } } }
         }
         .navigationTitle("Repos")
-        .toolbar { ToolbarItem(placement: .navigationBarTrailing) { HStack { if !isReadOnly { EditButton(); Button(action: { showAdd = true }) { Image(systemName: "plus") } } }
-                .transaction { $0.animation = nil } } }
+        .toolbar { ToolbarItem(placement: .navigationBarTrailing) { HStack {
+                    if !isReadOnly {
+                        Button(editMode?.wrappedValue == .active ? "Done" : "Edit") {
+                            var transaction = Transaction()
+                            transaction.disablesAnimations = true
+                            withTransaction(transaction) {
+                                editMode?.wrappedValue = (editMode?.wrappedValue == .active) ? .inactive : .active
+                            }
+                        }
+                        Button(action: { showAdd = true }) { Image(systemName: "plus") }
+                    }
+                } } }
         .sheet(isPresented: $showAdd) { AddRepoSheet(viewModel: viewModel, parentID: parentID) }
         .sheet(isPresented: $showMoveSheet) { if let m = pendingMoveRepo { MoveRepoSheet(itemToMove: m, viewModel: viewModel) } }
         .alert("Rename Folder", isPresented: $showRenameAlert) { TextField("New Name", text: $renameText); Button("Cancel", role: .cancel) { pendingRenameRepo = nil }; Button("Save") { if let r = pendingRenameRepo { viewModel.renameRepo(id: r.id, newName: renameText) }; pendingRenameRepo = nil } }

@@ -246,6 +246,8 @@ struct DownloadButton: View {
     var compact: Bool = false
     @EnvironmentObject var downloadManager: DownloadManager
     @State private var showShareSheet = false
+    @State private var showMultitaskGuide = false
+    @State private var installProblem: String? = nil
     
     var body: some View {
         let downloadURL = URL(string: app.downloadURL)
@@ -253,27 +255,45 @@ struct DownloadButton: View {
         Group {
             if let url = downloadURL, let localURL = downloadManager.getLocalFile(for: url) {
                 Button {
-                    showShareSheet = true
+                    guard LCEnvironment.canInstallInPlace else {
+                        showMultitaskGuide = true
+                        return
+                    }
+                    if let problem = IPAValidation.problem(with: localURL) {
+                        installProblem = problem
+                        return
+                    }
+                    Task { _ = await downloadManager.handOffToLiveContainer(localURL) }
                 } label: {
                     if compact {
-                        Image(systemName: "doc.fill")
+                        Image(systemName: "square.and.arrow.down")
                             .font(.body.bold())
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.white)
                             .frame(width: 28, height: 28)
-                            .background(Color.gray.opacity(0.15))
+                            .background(Color.blue)
                             .clipShape(Circle())
                     } else {
-                        Label("File", systemImage: "doc.fill")
+                        Label(L10n.t("安装", "Install"), systemImage: "square.and.arrow.down")
                             .font(.headline)
                             .padding(.vertical, 8)
                             .padding(.horizontal, 20)
-                            .background(Color.gray.opacity(0.15))
-                            .foregroundColor(.primary)
+                            .background(Color.blue)
+                            .foregroundColor(.white)
                             .clipShape(Capsule())
                     }
                 }
-                .sheet(isPresented: $showShareSheet) {
-                    FileShareSheet(activityItems: [prepareFileForShare(localURL)])
+                .alert(Text(L10n.t("需要以多任务模式启动", "Multitask required")), isPresented: $showMultitaskGuide) {
+                    Button((L10n.t("知道了", "OK")), role: .cancel) { }
+                } message: {
+                    Text(LCEnvironment.guideText)
+                }
+                .alert(Text(L10n.t("这个 ipa 装不了", "Cannot install this .ipa")), isPresented: Binding(
+                    get: { installProblem != nil },
+                    set: { if !$0 { installProblem = nil } }
+                )) {
+                    Button((L10n.t("知道了", "OK")), role: .cancel) { installProblem = nil }
+                } message: {
+                    Text(installProblem ?? "")
                 }
             } else if let url = downloadURL, case .downloading(let progress, _, _) = downloadManager.getStatus(for: url) {
                 Button {

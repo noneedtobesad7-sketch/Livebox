@@ -610,8 +610,8 @@ class AppStoreViewModel: ObservableObject {
     /// The bundled sources can be numerous; leave them off until the user asks for them.
     /// Runs once per install so an intentional "on" is never overridden afterwards.
     private func applyRecommendedOffOnce() {
-        let key = "kBuiltinsOffAppliedV2"
-        let already = UserDefaults.standard.bool(forKey: key)
+        let key = "kBuiltinsOffAppliedV3"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
         let bundledNames = ["recommended", "推荐", "推荐源"]
         var changed = false
         // The bundled list can also be seeded as four top-level repos (no folder), so match the
@@ -634,11 +634,11 @@ class AppStoreViewModel: ObservableObject {
                 changed = true
             }
         }
+        UserDefaults.standard.set(true, forKey: key)
         if changed {
             saveRepos()
-            Logger.shared.log("Repos: bundled source folder disabled")
+            Logger.shared.log("Repos: bundled sources disabled on first launch")
         }
-        if !already { UserDefaults.standard.set(true, forKey: key) }
     }
 
     func getEnabledLeafRepos() -> [SavedRepo] {
