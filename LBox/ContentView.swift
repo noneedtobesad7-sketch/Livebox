@@ -1470,6 +1470,9 @@ struct SettingsView: View {
                         Text("Based on LBox by Lolendor (MIT)")
                             .font(.caption)
                     }
+                    NavigationLink(L10n.t("开源许可", "Open Source Licenses")) {
+                        LicensesView()
+                    }
                     #if DEBUG
                     NavigationLink("Debug Logs") { DebugLogView() }
                     #endif
@@ -1477,6 +1480,61 @@ struct SettingsView: View {
                 }
     }
 
+}
+
+struct LicensesView: View {
+    private static let mitText = """
+    MIT License
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+    """
+
+    var body: some View {
+        List {
+            Section("Livebox") {
+                Text("MIT License · Copyright (c) 2025 Alexey Olendor")
+                    .font(.footnote)
+                Text(L10n.t("Livebox 基于 LBox（MIT）继续开发。", "Livebox is a continuation of LBox (MIT)."))
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                Text(Self.mitText)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .textSelection(.enabled)
+            }
+            Section("ZIPFoundation") {
+                Text("MIT License · Copyright (c) 2017-2026 Thomas Zoechling")
+                    .font(.footnote)
+                Text(Self.mitText)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .textSelection(.enabled)
+            }
+            Section("LiveContainer") {
+                Text(L10n.t("Livebox 作为 guest 运行在 LiveContainer 中；LiveContainer 是独立项目，不随本 App 分发。",
+                            "Livebox runs as a guest inside LiveContainer; LiveContainer is a separate project and is not bundled with this app."))
+                    .font(.footnote)
+                Link("LiveContainer", destination: URL(string: "https://github.com/LiveContainer/LiveContainer")!)
+            }
+        }
+        .navigationTitle(L10n.t("开源许可", "Open Source Licenses"))
+    }
 }
 
 // [RepoManagementView and helpers preserved]
