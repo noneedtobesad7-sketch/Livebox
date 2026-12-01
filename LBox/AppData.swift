@@ -1098,6 +1098,7 @@ class AppStoreViewModel: ObservableObject {
             updatedRepo.appCount = decoded.apps.count
             updatedRepo.fetchStatus = .success
             updatedRepo.cachedApps = apps
+            for app in apps { SourceOriginStore.shared.setURL(app.downloadURL, repoID: updatedRepo.id) }
             updateNode(updatedRepo)
         } catch {
             print("Failed to fetch \(url): \(error)")

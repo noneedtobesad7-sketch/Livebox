@@ -84,7 +84,7 @@ struct AppDetailView: View {
                 }
                 
                 HStack(spacing: 12) {
-                    DownloadButton(app: app, viewModel: viewModel)
+                    DownloadButton(app: app)
                     
                     if downloadManager.isAppInstalled(bundleID: app.bundleIdentifier) {
                         Button {
@@ -223,7 +223,7 @@ struct VersionRow: View {
                 .foregroundColor(.secondary)
             }
             Spacer()
-            DownloadButton(app: app, compact: true, viewModel: viewModel)
+            DownloadButton(app: app, compact: true)
         }
         .padding()
         .background(Color(.secondarySystemBackground))
@@ -244,7 +244,6 @@ struct FileShareSheet: UIViewControllerRepresentable {
 struct DownloadButton: View {
     let app: AppItem
     var compact: Bool = false
-    var viewModel: AppStoreViewModel? = nil
     @EnvironmentObject var downloadManager: DownloadManager
     @State private var showMultitaskGuide = false
     @State private var installProblem: String? = nil
@@ -327,10 +326,8 @@ struct DownloadButton: View {
         Button {
             guard LCEnvironment.canInstallInPlace else { showMultitaskGuide = true; return }
             if let problem = IPAValidation.problem(with: localURL) { installProblem = problem; return }
-            if let repo = viewModel?.savedRepos.first(where: { repo in
-                repo.cachedApps?.contains { $0.downloadURL == app.downloadURL } == true
-            }) {
-                SourceOriginStore.shared.set(repo.id, for: app.bundleIdentifier)
+            if let repoID = SourceOriginStore.shared.repoID(forDownloadURL: app.downloadURL) {
+                SourceOriginStore.shared.set(repoID, for: app.bundleIdentifier)
             }
             Task {
                 let handedOff = await downloadManager.handOffToLiveContainer(localURL)
