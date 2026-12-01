@@ -233,13 +233,6 @@ struct VersionRow: View {
 }
 
 // ... [FileShareSheet, DownloadButton Unchanged] ...
-struct FileShareSheet: UIViewControllerRepresentable {
-    let activityItems: [Any]
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
-    }
-    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
-}
 
 struct DownloadButton: View {
     let app: AppItem
@@ -326,9 +319,6 @@ struct DownloadButton: View {
         Button {
             guard LCEnvironment.canInstallInPlace else { showMultitaskGuide = true; return }
             if let problem = IPAValidation.problem(with: localURL) { installProblem = problem; return }
-            if let repoID = SourceOriginStore.shared.repoID(forDownloadURL: app.downloadURL) {
-                SourceOriginStore.shared.set(repoID, for: app.bundleIdentifier)
-            }
             Task {
                 let handedOff = await downloadManager.handOffToLiveContainer(localURL)
                 if handedOff {

@@ -190,7 +190,6 @@ enum BoundSourceFeed {
             copy.sourceRepoName = displayName
             return copy
         }
-        for app in decoded.apps { SourceOriginStore.shared.setURL(app.downloadURL, repoID: repoID) }
         repo.appCount = decoded.apps.count
         repo.fetchStatus = .success
         repo.isEnabled = true

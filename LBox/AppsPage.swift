@@ -126,26 +126,45 @@ struct InstalledAppsView: View {
 
     // MARK: - Data
 
-    private func originRepo(for app: LocalApp) -> SavedRepo? {
-        guard let repoID = SourceOriginStore.shared.repoID(for: app.bundleID) else { return nil }
-        return viewModel.getRepo(repoID)
+    private func isFeed(_ repo: SavedRepo) -> Bool {
+        repo.url?.lastPathComponent == "bound_feed.json"
     }
 
-    /// Source-first classification: an app installed from a store source stays here even when it
-    /// also has a GitHub binding.
+    /// Bundle IDs that exist in the user's own sources (all repos except the bound feed).
+    /// An app counts as "source" whenever the store could install or update it from there.
+    private var fileSourceBundleIDs: Set<String> {
+        var ids = Set<String>()
+        func walk(_ nodes: [SavedRepo]) {
+            for node in nodes {
+                if isFeed(node) { continue }
+                if let apps = node.cachedApps {
+                    for app in apps { ids.insert(app.bundleIdentifier.lowercased()) }
+                }
+                if let children = node.children { walk(children) }
+            }
+        }
+        walk(viewModel.savedRepos)
+        return ids
+    }
+
     private var sourceApps: [LocalApp] {
-        downloadManager.installedApps.filter { originRepo(for: $0) != nil }
+        let ids = fileSourceBundleIDs
+        return downloadManager.installedApps.filter { ids.contains($0.bundleID.lowercased()) }
     }
 
     private var boundApps: [LocalApp] {
-        downloadManager.installedApps.filter {
-            originRepo(for: $0) == nil && github.confirmedSlug(for: $0.bundleID) != nil
+        let ids = fileSourceBundleIDs
+        return downloadManager.installedApps.filter {
+            !ids.contains($0.bundleID.lowercased())
+                && github.confirmedSlug(for: $0.bundleID) != nil
         }
     }
 
     private var unboundApps: [LocalApp] {
-        downloadManager.installedApps.filter {
-            originRepo(for: $0) == nil && github.confirmedSlug(for: $0.bundleID) == nil
+        let ids = fileSourceBundleIDs
+        return downloadManager.installedApps.filter {
+            !ids.contains($0.bundleID.lowercased())
+                && github.confirmedSlug(for: $0.bundleID) == nil
         }
     }
 
@@ -579,16 +598,24 @@ struct InstalledAppsView: View {
         }
     }
 
-    /// Refresh only the sources these apps came from.
+    /// Refresh only the sources that contain the apps in this tab.
     private func checkSourceUpdates() async {
         isScanning = true
         defer { isScanning = false }
-        let ids = Set(downloadManager.installedApps.compactMap { app -> String? in
-            guard let repoID = SourceOriginStore.shared.repoID(for: app.bundleID),
-                  viewModel.getRepo(repoID) != nil else { return nil }
-            return repoID
-        })
-        for id in ids { await viewModel.fetchRepo(id: id) }
+        let ids = downloadManager.installedApps.map { $0.bundleID.lowercased() }
+        var repoIDs = Set<String>()
+        func walk(_ nodes: [SavedRepo]) {
+            for node in nodes {
+                if isFeed(node) { continue }
+                if let apps = node.cachedApps,
+                   apps.contains(where: { ids.contains($0.bundleIdentifier.lowercased()) }) {
+                    repoIDs.insert(node.id)
+                }
+                if let children = node.children { walk(children) }
+            }
+        }
+        walk(viewModel.savedRepos)
+        for id in repoIDs { await viewModel.fetchRepo(id: id) }
     }
 
     /// Hand the .ipa to LiveContainer and remember which release we installed.
