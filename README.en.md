@@ -156,9 +156,9 @@ Notes:
 |---|---|
 | ![Store](./screenshots/store.png) | ![Apps](./screenshots/apps.png) |
 
-| Downloads | App detail |
+| Downloads | Settings |
 |---|---|
-| ![Downloads](./screenshots/downloads.png) | ![Detail](./screenshots/app_details.png) |
+| ![Downloads](./screenshots/downloads.png) | ![Settings](./screenshots/settings.png) |
 
 ## Troubleshooting
 

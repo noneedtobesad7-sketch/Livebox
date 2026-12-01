@@ -161,9 +161,9 @@ LC 打补丁并安装           → 回到 Livebox
 |---|---|
 | ![商店](./screenshots/store.png) | ![应用](./screenshots/apps.png) |
 
-| 下载管理 | 应用详情 |
+| 下载管理 | 设置 |
 |---|---|
-| ![下载](./screenshots/downloads.png) | ![详情](./screenshots/app_details.png) |
+| ![下载](./screenshots/downloads.png) | ![设置](./screenshots/settings.png) |
 
 ## 常见问题
 
