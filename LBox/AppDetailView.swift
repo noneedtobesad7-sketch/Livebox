@@ -84,7 +84,7 @@ struct AppDetailView: View {
                 }
                 
                 HStack(spacing: 12) {
-                    DownloadButton(app: app)
+                    DownloadButton(app: app, viewModel: viewModel)
                     
                     if downloadManager.isAppInstalled(bundleID: app.bundleIdentifier) {
                         Button {
@@ -223,7 +223,7 @@ struct VersionRow: View {
                 .foregroundColor(.secondary)
             }
             Spacer()
-            DownloadButton(app: app, compact: true)
+            DownloadButton(app: app, compact: true, viewModel: viewModel)
         }
         .padding()
         .background(Color(.secondarySystemBackground))
@@ -244,61 +244,24 @@ struct FileShareSheet: UIViewControllerRepresentable {
 struct DownloadButton: View {
     let app: AppItem
     var compact: Bool = false
+    var viewModel: AppStoreViewModel? = nil
     @EnvironmentObject var downloadManager: DownloadManager
-    @State private var showShareSheet = false
     @State private var showMultitaskGuide = false
     @State private var installProblem: String? = nil
-    
+
     var body: some View {
         let downloadURL = URL(string: app.downloadURL)
-        
-        Group {
-            if let url = downloadURL, let localURL = downloadManager.getLocalFile(for: url) {
-                Button {
-                    guard LCEnvironment.canInstallInPlace else {
-                        showMultitaskGuide = true
-                        return
-                    }
-                    if let problem = IPAValidation.problem(with: localURL) {
-                        installProblem = problem
-                        return
-                    }
-                    Task { _ = await downloadManager.handOffToLiveContainer(localURL) }
-                } label: {
-                    if compact {
-                        Image(systemName: "square.and.arrow.down")
-                            .font(.body.bold())
-                            .foregroundColor(.white)
-                            .frame(width: 28, height: 28)
-                            .background(Color.blue)
-                            .clipShape(Circle())
-                    } else {
-                        Label(L10n.t("安装", "Install"), systemImage: "square.and.arrow.down")
-                            .font(.headline)
-                            .padding(.vertical, 8)
-                            .padding(.horizontal, 20)
-                            .background(Color.blue)
-                            .foregroundColor(.white)
-                            .clipShape(Capsule())
-                    }
-                }
-                .alert(Text(L10n.t("需要以多任务模式启动", "Multitask required")), isPresented: $showMultitaskGuide) {
-                    Button((L10n.t("知道了", "OK")), role: .cancel) { }
-                } message: {
-                    Text(LCEnvironment.guideText)
-                }
-                .alert(Text(L10n.t("这个 ipa 装不了", "Cannot install this .ipa")), isPresented: Binding(
-                    get: { installProblem != nil },
-                    set: { if !$0 { installProblem = nil } }
-                )) {
-                    Button((L10n.t("知道了", "OK")), role: .cancel) { installProblem = nil }
-                } message: {
-                    Text(installProblem ?? "")
-                }
-            } else if let url = downloadURL, case .downloading(let progress, _, _) = downloadManager.getStatus(for: url) {
-                Button {
-                    downloadManager.pauseDownload(url: url)
-                } label: {
+        let installedVersion = downloadManager.getInstalledVersion(bundleID: app.bundleIdentifier)
+        let installedApp = downloadManager.installedApps.first { $0.bundleID == app.bundleIdentifier }
+        let localURL = downloadURL.flatMap { downloadManager.getLocalFile(for: $0) }
+        let localVersion = localURL.flatMap { IPAValidation.shortVersion(in: $0) }
+        let pendingInstall = localURL != nil && (installedVersion == nil || localVersion != installedVersion)
+        let hasNewer = installedVersion.map { VersionText.isNewer(app.version, than: $0) } ?? false
+        let status = downloadURL.flatMap { downloadManager.getStatus(for: $0) }
+
+        HStack(spacing: 10) {
+            if let url = downloadURL, case .downloading(let progress, _, _) = status {
+                Button { downloadManager.pauseDownload(url: url) } label: {
                     ZStack {
                         Circle().stroke(lineWidth: 3).opacity(0.2).foregroundColor(.blue)
                         Circle().trim(from: 0.0, to: CGFloat(max(0.01, progress)))
@@ -308,44 +271,105 @@ struct DownloadButton: View {
                     }
                     .frame(width: compact ? 28 : 32, height: compact ? 28 : 32)
                 }
-            } else if let url = downloadURL, case .paused = downloadManager.getStatus(for: url) {
-                Button {
-                    downloadManager.resumeDownload(url: url)
-                } label: {
+            } else if let url = downloadURL, case .paused = status {
+                Button { downloadManager.resumeDownload(url: url) } label: {
                     ZStack {
                         Circle().stroke(lineWidth: 3).opacity(0.2).foregroundColor(.blue)
                         Image(systemName: "play.fill").font(.system(size: compact ? 10 : 14)).foregroundColor(.blue)
                     }
                     .frame(width: compact ? 28 : 32, height: compact ? 28 : 32)
                 }
-            } else if let url = downloadURL, case .waitingForConnection = downloadManager.getStatus(for: url) {
-                Button {
-                    downloadManager.pauseDownload(url: url)
-                } label: {
-                    ZStack {
-                        Circle().stroke(lineWidth: 3).opacity(0.2).foregroundColor(.orange)
-                        Image(systemName: "wifi.slash").font(.system(size: compact ? 10 : 14)).foregroundColor(.orange)
-                    }
-                    .frame(width: compact ? 28 : 32, height: compact ? 28 : 32)
-                }
-            } else {
-                Button(action: {
-                    if let url = downloadURL {
-                        downloadManager.startDownload(url: url)
-                    }
-                }) {
-                    Text("GET")
+            } else if pendingInstall, let localURL {
+                installButton(localURL)
+            } else if hasNewer, let url = downloadURL {
+                downloadButton(title: L10n.t("更新", "Update"), url: url)
+            } else if installedVersion != nil {
+                Text(L10n.t("最新", "Latest"))
+                    .font(compact ? .caption.bold() : .headline.bold())
+                    .foregroundColor(.secondary)
+                    .padding(.horizontal, compact ? 12 : 20)
+                    .padding(.vertical, 6)
+                    .background(Color.gray.opacity(0.15))
+                    .clipShape(Capsule())
+            } else if let url = downloadURL {
+                downloadButton(title: L10n.t("获取", "Get"), url: url)
+            }
+
+            if let installedApp {
+                Button { launch(installedApp) } label: {
+                    Text(L10n.t("启动", "Open"))
                         .font(compact ? .caption.bold() : .headline.bold())
                         .foregroundColor(.blue)
-                        .padding(.horizontal, compact ? 16 : 24)
-                        .padding(.vertical, compact ? 6 : 6)
+                        .padding(.horizontal, compact ? 12 : 20)
+                        .padding(.vertical, 6)
                         .background(Color.blue.opacity(0.15))
                         .clipShape(Capsule())
                 }
             }
         }
+        .alert(Text(L10n.t("需要以多任务模式启动", "Multitask required")), isPresented: $showMultitaskGuide) {
+            Button((L10n.t("知道了", "OK")), role: .cancel) { }
+        } message: {
+            Text(LCEnvironment.guideText)
+        }
+        .alert(Text(L10n.t("这个 ipa 装不了", "Cannot install this .ipa")), isPresented: Binding(
+            get: { installProblem != nil },
+            set: { if !$0 { installProblem = nil } }
+        )) {
+            Button((L10n.t("知道了", "OK")), role: .cancel) { installProblem = nil }
+        } message: {
+            Text(installProblem ?? "")
+        }
     }
-    
+
+    @ViewBuilder
+    private func installButton(_ localURL: URL) -> some View {
+        Button {
+            guard LCEnvironment.canInstallInPlace else { showMultitaskGuide = true; return }
+            if let problem = IPAValidation.problem(with: localURL) { installProblem = problem; return }
+            if let repo = viewModel?.savedRepos.first(where: { repo in
+                repo.cachedApps?.contains { $0.downloadURL == app.downloadURL } == true
+            }) {
+                SourceOriginStore.shared.set(repo.id, for: app.bundleIdentifier)
+            }
+            Task {
+                let handedOff = await downloadManager.handOffToLiveContainer(localURL)
+                if handedOff {
+                    downloadManager.watchInstalledVersion(for: app.bundleIdentifier, from: nil)
+                }
+            }
+        } label: {
+            Text(L10n.t("安装", "Install"))
+                .font(compact ? .caption.bold() : .headline.bold())
+                .foregroundColor(.white)
+                .padding(.horizontal, compact ? 12 : 20)
+                .padding(.vertical, 6)
+                .background(Color.blue)
+                .clipShape(Capsule())
+        }
+    }
+
+    @ViewBuilder
+    private func downloadButton(title: String, url: URL) -> some View {
+        Button { downloadManager.startDownload(url: url) } label: {
+            Text(title)
+                .font(compact ? .caption.bold() : .headline.bold())
+                .foregroundColor(.blue)
+                .padding(.horizontal, compact ? 12 : 20)
+                .padding(.vertical, 6)
+                .background(Color.blue.opacity(0.15))
+                .clipShape(Capsule())
+        }
+    }
+
+    private func launch(_ localApp: LocalApp) {
+        let folder = localApp.url.lastPathComponent
+        var components = URLComponents(string: "livecontainer://livecontainer-launch")
+        components?.queryItems = [URLQueryItem(name: "bundle-name", value: folder)]
+        guard let url = components?.url else { return }
+        UIApplication.shared.open(url, options: [:], completionHandler: nil)
+    }
+
     func prepareFileForShare(_ url: URL) -> URL {
         let fileManager = FileManager.default
         let tempDir = fileManager.temporaryDirectory.appendingPathComponent(UUID().uuidString)

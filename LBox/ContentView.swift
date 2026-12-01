@@ -284,23 +284,55 @@ struct StoreView: View {
     }
 
     @ObservedObject var viewModel: AppStoreViewModel
+    @State private var showBindingsOnly = false
+
+    private func isFeed(_ repo: SavedRepo) -> Bool {
+        repo.url?.lastPathComponent == "bound_feed.json"
+    }
+
+    private var fileSourceRepos: [SavedRepo] {
+        viewModel.getEnabledLeafRepos().filter { !isFeed($0) }
+    }
+
+    /// Source picker shows the user's own sources; the bound feed is its own button.
+    private var shownApps: [AppItem] {
+        let feedName = BoundSourceFeed.displayName
+        if showBindingsOnly {
+            return viewModel.filteredApps.filter { $0.sourceRepoName == feedName }
+        }
+        return viewModel.filteredApps.filter { $0.sourceRepoName != feedName }
+    }
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 8) {
                 if !viewModel.savedRepos.isEmpty {
-                    HStack {
-                        Text(L10n.t("来源", "Source"))
-                            .font(.subheadline)
-                            .foregroundColor(.secondary)
-                        Spacer()
+                    HStack(spacing: 10) {
                         Picker("Source", selection: $viewModel.selectedRepoID) {
-                            Text("All Sources").tag(String?.none)
-                            ForEach(viewModel.getEnabledLeafRepos()) { repo in
+                            Text(L10n.t("我的源文件", "My sources")).tag(String?.none)
+                            ForEach(fileSourceRepos) { repo in
                                 Text(StoreView.repoName(repo.name)).tag(repo.name as String?)
                             }
                         }
                         .pickerStyle(.menu)
                         .labelsHidden()
+                        .disabled(showBindingsOnly)
+
+                        Spacer(minLength: 4)
+
+                        Button {
+                            showBindingsOnly.toggle()
+                        } label: {
+                            Text(L10n.t("我的绑定", "My bindings"))
+                                .font(.subheadline.weight(showBindingsOnly ? .semibold : .regular))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(showBindingsOnly
+                                            ? Color.accentColor.opacity(0.18)
+                                            : Color(uiColor: .secondarySystemBackground))
+                                .foregroundColor(showBindingsOnly ? Color.accentColor : Color.primary)
+                                .clipShape(Capsule())
+                        }
                     }
                     .padding(.horizontal)
                 }
@@ -350,7 +382,7 @@ struct StoreView: View {
                     .listRowSeparator(.hidden)
                 }
                 
-                ForEach(viewModel.filteredApps) { app in
+                ForEach(shownApps) { app in
                     NavigationLink(destination: AppDetailView(app: app, viewModel: viewModel)) {
                         AppListRow(app: app)
                             .padding(.horizontal, 14)
@@ -766,7 +798,12 @@ struct DirectDownloadView: View {
                             }
                             Task {
                                 let handedOff = await downloadManager.handOffToLiveContainer(url)
-                                if handedOff { downloadManager.watchNewInstalls() }
+                                if handedOff {
+                                    downloadManager.watchNewInstalls()
+                                } else {
+                                    installProblem = L10n.t("无法把安装请求交给 LiveContainer，请确认已选择 LC 目录并处于多任务模式。",
+                                                            "Could not hand the install to LiveContainer. Check the LC folder and multitask mode.")
+                                }
                             }
                         })
                     }
@@ -858,12 +895,6 @@ struct DirectDownloadView: View {
                 Button((L10n.t("知道了", "OK")), role: .cancel) { installProblem = nil }
             } message: {
                 Text(installProblem ?? "")
-            }
-            .sheet(isPresented: Binding(get: { installURL != nil },
-                                        set: { if !$0 { installURL = nil } })) {
-                if let url = installURL {
-                    ShareSheet(activityItems: [url])
-                }
             }
             .alert("Rename File", isPresented: Binding(get: { renamingFile != nil }, set: { if !$0 { renamingFile = nil } })) {
                 TextField("Filename.ipa", text: $newFileName)
@@ -1076,6 +1107,7 @@ struct FileRow: View {
 
 struct SettingsView: View {
     @AppStorage("kSourceRefreshDays") private var sourceRefreshDays: Int = 1
+    @AppStorage("kBoundFeedRefreshDays") private var boundFeedRefreshDays: Int = 1
     @AppStorage("kUpdateCheckSeconds") private var updateCheckSeconds = 28800
     @AppStorage("kUpdateCheckSeconds2") private var updateCheckSeconds2 = 28800
     @AppStorage("kSkipRefreshWithoutToken") private var skipRefreshWithoutToken = true
@@ -1115,7 +1147,13 @@ struct SettingsView: View {
     }
 
     static func repoSortLabel(_ option: RepoSortOption) -> String {
-        option == .name ? L10n.t("名称", "Name") : L10n.t("默认", "Default")
+        switch option {
+        case .standard: return L10n.t("默认", "Default")
+        case .name: return L10n.t("名称", "Name")
+        case .nameReverse: return L10n.t("名称（倒序）", "Name (Z-A)")
+        case .version: return L10n.t("版本", "Version")
+        case .date: return L10n.t("更新日期", "Release date")
+        }
     }
 
     var body: some View {
@@ -1402,14 +1440,19 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var repositoriesSection: some View {
-                Section("Repositories") {
-                    NavigationLink("Manage Sources") { RepoManagementView(viewModel: viewModel, parentID: nil) }
+                Section(L10n.t("源", "Sources")) {
+                    NavigationLink(L10n.t("管理源", "Manage sources")) { RepoManagementView(viewModel: viewModel, parentID: nil) }
                     Picker("Sort Repos By", selection: $viewModel.repoSortOrder) {
                         ForEach(RepoSortOption.allCases) { option in
                             Text(SettingsView.repoSortLabel(option)).tag(option)
                         }
                     }
-                    Picker(L10n.t("源更新频率", "Refresh Sources"), selection: $sourceRefreshDays) {
+                    Picker(L10n.t("刷新频率 · 我的源文件", "Refresh · my sources"), selection: $sourceRefreshDays) {
+                        Text(L10n.t("1 天", "Every 1 day")).tag(1)
+                        Text(L10n.t("2 天", "Every 2 days")).tag(2)
+                        Text(L10n.t("3 天", "Every 3 days")).tag(3)
+                    }
+                    Picker(L10n.t("刷新频率 · 我的绑定", "Refresh · my bindings"), selection: $boundFeedRefreshDays) {
                         Text(L10n.t("1 天", "Every 1 day")).tag(1)
                         Text(L10n.t("2 天", "Every 2 days")).tag(2)
                         Text(L10n.t("3 天", "Every 3 days")).tag(3)
@@ -1546,36 +1589,68 @@ struct RepoManagementView: View {
     enum CopyMode { case json, url }
     var displayedRepos: [SavedRepo] { viewModel.getRepos(in: parentID) }
     var isReadOnly: Bool { guard let pid = parentID, let parent = viewModel.getRepo(pid) else { return false }; return parent.isRemoteFolder }
+
+    private func isBoundFeed(_ repo: SavedRepo) -> Bool {
+        repo.url?.lastPathComponent == "bound_feed.json"
+    }
+    private var fileSourceRepos: [SavedRepo] { displayedRepos.filter { !isBoundFeed($0) } }
+    private var boundRepos: [SavedRepo] { displayedRepos.filter { isBoundFeed($0) } }
+
+    @ViewBuilder
+    private func repoRow(_ repo: SavedRepo) -> some View {
+                HStack {
+                if repo.isFolder {
+                    NavigationLink(destination: RepoManagementView(viewModel: viewModel, parentID: repo.id)) {
+                        HStack {
+                            if repo.isRemoteFolder { Image(systemName: "folder.badge.gear").foregroundColor(.purple) } else { Image(systemName: "folder.fill").foregroundColor(.blue) }
+                            VStack(alignment: .leading) { Text(repo.name == "Recommended" ? L10n.t("推荐", "Recommended") : repo.name).foregroundColor(repo.isEnabled ? .primary : .secondary); Text(L10n.t("\(repo.totalRepoCount) 个源 • \(repo.totalAppCount) 个应用", "\(repo.totalRepoCount) repos • \(repo.totalAppCount) apps")).font(.caption).foregroundColor(.secondary) }
+                        }
+                    }
+                    Spacer(); Toggle("", isOn: Binding(get: { repo.isEnabled }, set: { val in viewModel.setRepoEnabled(id: repo.id, enabled: val) })).labelsHidden()
+                } else {
+                    if case .loading = repo.fetchStatus { ProgressView().scaleEffect(0.5).frame(width: 30, height: 30) } else if case .error = repo.fetchStatus { Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.red).frame(width: 30, height: 30) } else if case .waiting = repo.fetchStatus { Image(systemName: "clock.fill").foregroundColor(.gray).frame(width: 30, height: 30) } else { AsyncImage(url: URL(string: repo.iconURL ?? "")) { p in if let i = p.image { i.resizable() } else { Image(systemName: "server.rack") } }.frame(width: 30, height: 30).cornerRadius(6) }
+                    VStack(alignment: .leading) { Text(repo.name).foregroundColor(repo.isEnabled ? .primary : .secondary); Text(repo.url?.absoluteString ?? "").font(.caption).foregroundColor(.secondary).lineLimit(1) }
+                    Spacer(); Text("\(repo.appCount)").font(.caption).foregroundColor(.secondary); Toggle("", isOn: Binding(get: { repo.isEnabled }, set: { val in viewModel.setRepoEnabled(id: repo.id, enabled: val) })).labelsHidden()
+                }
+            }.contextMenu {
+                if repo.isFolder {
+                    if repo.isRemoteFolder { Button { Task { await viewModel.fetchRemoteFolderList(folderID: repo.id) } } label: { Label("Update List", systemImage: "arrow.triangle.2.circlepath") }; if let listURL = repo.repoListURL { Button { UIPasteboard.general.string = listURL.absoluteString } label: { Label("Copy Folder URL", systemImage: "link") } } }
+                    Button { pendingRenameRepo = repo; renameText = repo.name; showRenameAlert = true } label: { Label("Rename", systemImage: "pencil") }
+                }
+                Button { pendingMoveRepo = repo; showMoveSheet = true } label: { Label("Move...", systemImage: "folder.badge.gear") }
+                Button("Copy URLs") { if repo.hasDisabledContentRecursive { pendingCopyRepo = repo; copyMode = .url; showCopyAlert = true } else { UIPasteboard.general.string = repo.allURLs(onlyEnabled: false) } }
+                Button("Copy JSON") { if repo.hasDisabledContentRecursive { pendingCopyRepo = repo; copyMode = .json; showCopyAlert = true } else { if let s = viewModel.exportSingleRepoJSON(repo, onlyEnabled: false) { UIPasteboard.general.string = s } } }
+                if !isReadOnly { Button(role: .destructive) { viewModel.deleteRepo(id: repo.id) } label: { Label(repo.isFolder ? "Delete Folder" : "Delete", systemImage: "trash") } }
+            }
+    }
     var body: some View {
         List {
-            ForEach(displayedRepos) { repo in
-                HStack {
-                    if repo.isFolder {
-                        NavigationLink(destination: RepoManagementView(viewModel: viewModel, parentID: repo.id)) {
-                            HStack {
-                                if repo.isRemoteFolder { Image(systemName: "folder.badge.gear").foregroundColor(.purple) } else { Image(systemName: "folder.fill").foregroundColor(.blue) }
-                                VStack(alignment: .leading) { Text(repo.name == "Recommended" ? L10n.t("推荐", "Recommended") : repo.name).foregroundColor(repo.isEnabled ? .primary : .secondary); Text(L10n.t("\(repo.totalRepoCount) 个源 • \(repo.totalAppCount) 个应用", "\(repo.totalRepoCount) repos • \(repo.totalAppCount) apps")).font(.caption).foregroundColor(.secondary) }
-                            }
-                        }
-                        Spacer(); Toggle("", isOn: Binding(get: { repo.isEnabled }, set: { val in viewModel.setRepoEnabled(id: repo.id, enabled: val) })).labelsHidden()
-                    } else {
-                        if case .loading = repo.fetchStatus { ProgressView().scaleEffect(0.5).frame(width: 30, height: 30) } else if case .error = repo.fetchStatus { Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.red).frame(width: 30, height: 30) } else if case .waiting = repo.fetchStatus { Image(systemName: "clock.fill").foregroundColor(.gray).frame(width: 30, height: 30) } else { AsyncImage(url: URL(string: repo.iconURL ?? "")) { p in if let i = p.image { i.resizable() } else { Image(systemName: "server.rack") } }.frame(width: 30, height: 30).cornerRadius(6) }
-                        VStack(alignment: .leading) { Text(repo.name).foregroundColor(repo.isEnabled ? .primary : .secondary); Text(repo.url?.absoluteString ?? "").font(.caption).foregroundColor(.secondary).lineLimit(1) }
-                        Spacer(); Text("\(repo.appCount)").font(.caption).foregroundColor(.secondary); Toggle("", isOn: Binding(get: { repo.isEnabled }, set: { val in viewModel.setRepoEnabled(id: repo.id, enabled: val) })).labelsHidden()
-                    }
-                }.contextMenu {
-                    if repo.isFolder {
-                        if repo.isRemoteFolder { Button { Task { await viewModel.fetchRemoteFolderList(folderID: repo.id) } } label: { Label("Update List", systemImage: "arrow.triangle.2.circlepath") }; if let listURL = repo.repoListURL { Button { UIPasteboard.general.string = listURL.absoluteString } label: { Label("Copy Folder URL", systemImage: "link") } } }
-                        Button { pendingRenameRepo = repo; renameText = repo.name; showRenameAlert = true } label: { Label("Rename", systemImage: "pencil") }
-                    }
-                    Button { pendingMoveRepo = repo; showMoveSheet = true } label: { Label("Move...", systemImage: "folder.badge.gear") }
-                    Button("Copy URLs") { if repo.hasDisabledContentRecursive { pendingCopyRepo = repo; copyMode = .url; showCopyAlert = true } else { UIPasteboard.general.string = repo.allURLs(onlyEnabled: false) } }
-                    Button("Copy JSON") { if repo.hasDisabledContentRecursive { pendingCopyRepo = repo; copyMode = .json; showCopyAlert = true } else { if let s = viewModel.exportSingleRepoJSON(repo, onlyEnabled: false) { UIPasteboard.general.string = s } } }
-                    if !isReadOnly { Button(role: .destructive) { viewModel.deleteRepo(id: repo.id) } label: { Label(repo.isFolder ? "Delete Folder" : "Delete", systemImage: "trash") } }
+            Section(header: Text(L10n.t("我的源文件", "My sources"))) {
+                ForEach(fileSourceRepos) { repo in
+                    repoRow(repo)
                 }
-            }.onDelete { offsets in if isReadOnly { return }; offsets.forEach { index in if index < displayedRepos.count { viewModel.deleteRepo(id: displayedRepos[index].id) } } }
+                .onDelete { offsets in
+                    if isReadOnly { return }
+                    offsets.forEach { index in
+                        if index < fileSourceRepos.count { viewModel.deleteRepo(id: fileSourceRepos[index].id) }
+                    }
+                }
+            }
+            if !boundRepos.isEmpty {
+                Section(header: Text(L10n.t("我的绑定", "My bindings"))) {
+                    ForEach(boundRepos) { repo in
+                        repoRow(repo)
+                    }
+                    .onDelete { offsets in
+                        if isReadOnly { return }
+                        offsets.forEach { index in
+                            if index < boundRepos.count { viewModel.deleteRepo(id: boundRepos[index].id) }
+                        }
+                    }
+                }
+            }
         }
-        .navigationTitle("Repos")
+        .navigationTitle(L10n.t("管理源", "Manage sources"))
         .toolbar { ToolbarItem(placement: .navigationBarTrailing) { HStack {
                     if !isReadOnly {
                         Button(editMode?.wrappedValue == .active ? L10n.t("完成", "Done") : L10n.t("编辑", "Edit")) {

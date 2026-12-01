@@ -2246,16 +2246,30 @@ extension DownloadManager: URLSessionDownloadDelegate {
                 if sourceURL.pathExtension.isEmpty {
                     finalName += ".ipa"
                 }
-                // Rolling-tag repos publish the same asset name every time ("swipt.ipa"). Give the
-                // file a version so downloads do not overwrite each other and the list stays readable.
-                let nameWithoutExtension = (finalName as NSString).deletingPathExtension
-                let looksVersioned = nameWithoutExtension.range(of: "[0-9]+\\.[0-9]+", options: .regularExpression) != nil
-                if !looksVersioned, finalName.lowercased().hasSuffix(".ipa"),
-                   let version = IPAValidation.shortVersion(in: stagingURL), !version.isEmpty {
-                    let cleanVersion = version.components(separatedBy: CharacterSet(charactersIn: "/\\:?%*|\"<>")).joined(separator: "_")
-                    finalName = "\(nameWithoutExtension)_\(cleanVersion).ipa"
+                // Prefer the app's display name from the package itself: store sources often ship
+                // assets with no human name ("1_6_3.ipa"), which produced files like "1_6_3_1.6.3.ipa".
+                let packageName = IPAValidation.plistValue(in: stagingURL, key: "CFBundleDisplayName")
+                    ?? IPAValidation.plistValue(in: stagingURL, key: "CFBundleName")
+                let packageVersion = IPAValidation.shortVersion(in: stagingURL)
+                let invalid = CharacterSet(charactersIn: "/\\:?%*|\"<>")
+                func clean(_ value: String) -> String {
+                    value.components(separatedBy: invalid).joined(separator: "_")
                 }
-                
+                if let packageName, !packageName.isEmpty {
+                    let base = clean(packageName)
+                    if let packageVersion, !packageVersion.isEmpty {
+                        finalName = "\(base)_\(clean(packageVersion)).ipa"
+                    } else {
+                        finalName = "\(base).ipa"
+                    }
+                } else {
+                    let nameWithoutExtension = (finalName as NSString).deletingPathExtension
+                    let looksVersioned = nameWithoutExtension.range(of: "[0-9]+\\.[0-9]+", options: .regularExpression) != nil
+                    if !looksVersioned, finalName.lowercased().hasSuffix(".ipa"),
+                       let packageVersion, !packageVersion.isEmpty {
+                        finalName = "\(nameWithoutExtension)_\(clean(packageVersion)).ipa"
+                    }
+                }
                 let finalURL = folder.appendingPathComponent(finalName)
                 if manager.fileExists(atPath: finalURL.path) { try manager.removeItem(at: finalURL) }
                 try manager.moveItem(at: stagingURL, to: finalURL)

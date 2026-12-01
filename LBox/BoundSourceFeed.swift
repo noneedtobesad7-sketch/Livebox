@@ -89,7 +89,12 @@ enum BoundSourceFeed {
     private static var isSyncing = false
 
     @discardableResult
-    static func sync(viewModel: AppStoreViewModel, installedApps: [LocalApp]) async -> Int {
+    static func sync(viewModel: AppStoreViewModel, installedApps: [LocalApp], force: Bool = false) async -> Int {
+        // The bound feed has its own refresh interval (设置 › 源 › 刷新频率 · 我的绑定).
+        if !force, let last = UserDefaults.standard.object(forKey: "kBoundFeedLastSync") as? Date {
+            let days = max(1, UserDefaults.standard.integer(forKey: "kBoundFeedRefreshDays"))
+            if Date().timeIntervalSince(last) < Double(days * 24 * 3600) { return 0 }
+        }
         // Two views can call sync at the same time; the awaits below used to interleave and both
         // inserted the feed as a new repository.
         guard !isSyncing else { return 0 }
@@ -146,6 +151,7 @@ enum BoundSourceFeed {
             "apps": apps
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: payload, options: []) else { return 0 }
+        UserDefaults.standard.set(Date(), forKey: "kBoundFeedLastSync")
         try? data.write(to: fileURL, options: .atomic)
 
         await ensureRepo(viewModel: viewModel, data: data)

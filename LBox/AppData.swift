@@ -32,7 +32,10 @@ enum AppSortOption: String, CaseIterable, Identifiable {
 enum RepoSortOption: String, CaseIterable, Identifiable {
     case standard = "Default"
     case name = "Name"
-    
+    case nameReverse = "Name (Z-A)"
+    case version = "Version"
+    case date = "Release date"
+
     var id: String { rawValue }
 }
 
@@ -876,20 +879,41 @@ class AppStoreViewModel: ObservableObject {
     }
 
     func sortRepos() {
+        func newestVersion(_ repo: SavedRepo) -> String {
+            repo.cachedApps?.compactMap { $0.version }.max {
+                $0.compare($1, options: .numeric) == .orderedAscending
+            } ?? ""
+        }
+        func newestDate(_ repo: SavedRepo) -> Date {
+            let dates = repo.cachedApps?.compactMap { app -> Date? in
+                guard let raw = app.versionDate else { return nil }
+                return ISO8601DateFormatter().date(from: raw)
+            } ?? []
+            return dates.max() ?? .distantPast
+        }
         func sort(_ nodes: inout [SavedRepo]) {
             nodes.sort { (lhs, rhs) -> Bool in
                 if lhs.isFolder && !rhs.isFolder { return true }
                 if !lhs.isFolder && rhs.isFolder { return false }
-                
-                // If sort order is name, we sort purely by name
-                if repoSortOrder == .name {
+                switch repoSortOrder {
+                case .name:
                     return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+                case .nameReverse:
+                    return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedDescending
+                case .version:
+                    return newestVersion(lhs).compare(newestVersion(rhs), options: .numeric) == .orderedDescending
+                case .date:
+                    return newestDate(lhs) > newestDate(rhs)
+                case .standard:
+                    return false
                 }
-                
-                // Default: allow manual ordering / insertion order (stable)
-                return false
             }
-            for i in 0..<nodes.count { if nodes[i].isFolder { sort(&nodes[i].children!) } }
+            for i in 0..<nodes.count where nodes[i].isFolder {
+                if var children = nodes[i].children {
+                    sort(&children)
+                    nodes[i].children = children
+                }
+            }
         }
         sort(&savedRepos)
     }

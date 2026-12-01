@@ -95,6 +95,7 @@ final class ReleaseDateCache: ObservableObject {
 /// download / install / bind control has room on the right.
 enum AppsFilter {
     case all
+    case source
     case bound
     case unbound
 }
@@ -125,18 +126,34 @@ struct InstalledAppsView: View {
 
     // MARK: - Data
 
+    private func originRepo(for app: LocalApp) -> SavedRepo? {
+        guard let repoID = SourceOriginStore.shared.repoID(for: app.bundleID) else { return nil }
+        return viewModel.getRepo(repoID)
+    }
+
+    /// Source-first classification: an app installed from a store source stays here even when it
+    /// also has a GitHub binding.
+    private var sourceApps: [LocalApp] {
+        downloadManager.installedApps.filter { originRepo(for: $0) != nil }
+    }
+
     private var boundApps: [LocalApp] {
-        downloadManager.installedApps.filter { github.confirmedSlug(for: $0.bundleID) != nil }
+        downloadManager.installedApps.filter {
+            originRepo(for: $0) == nil && github.confirmedSlug(for: $0.bundleID) != nil
+        }
     }
 
     private var unboundApps: [LocalApp] {
-        downloadManager.installedApps.filter { github.confirmedSlug(for: $0.bundleID) == nil }
+        downloadManager.installedApps.filter {
+            originRepo(for: $0) == nil && github.confirmedSlug(for: $0.bundleID) == nil
+        }
     }
 
     private var shownApps: [LocalApp] {
         let base: [LocalApp]
         switch filter {
         case .all: base = downloadManager.installedApps
+        case .source: base = sourceApps
         case .bound: base = boundApps
         case .unbound: base = unboundApps
         }
@@ -311,12 +328,6 @@ struct InstalledAppsView: View {
             .sheet(isPresented: $showSwitcher) {
                 AppSwitcherSheet(apps: downloadManager.installedApps)
             }
-            .sheet(isPresented: Binding(get: { shareURL != nil },
-                                        set: { if !$0 { shareURL = nil; downloadManager.markWaitingForExternalInstall() } })) {
-                if let url = shareURL {
-                    ShareSheet(activityItems: [url])
-                }
-            }
             .sheet(isPresented: $showAllSources) {
                 SourceConfirmationSheet(bundleIDFilter: nil)
             }
@@ -330,7 +341,7 @@ struct InstalledAppsView: View {
                 BoundSourceFeed.repair(viewModel: viewModel)
                 await github.refresh(installedApps: downloadManager.installedApps,
                                      storeApps: viewModel.displayApps)
-                await BoundSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps)
+                await BoundSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps, force: true)
                 if sortRaw == "releaseDate" {
                     await releaseDates.refreshIfNeeded(downloadManager.installedApps)
                 }
@@ -351,6 +362,7 @@ struct InstalledAppsView: View {
 
     private var segmented: some View {
         HStack(spacing: 8) {
+            segmentButton(.source)
             segmentButton(.bound)
             segmentButton(.unbound)
         }
@@ -360,9 +372,14 @@ struct InstalledAppsView: View {
 
     private func segmentButton(_ target: AppsFilter) -> some View {
         let active = filter == target
-        let label = target == .bound
-            ? L10n.t("已绑定", "Bound")
-            : L10n.t("未绑定", "Unbound")
+        let label: String
+        switch target {
+        case .source: label = L10n.t("源文件", "Sources")
+        case .bound: label = L10n.t("已绑定", "Bound")
+        case .unbound: label = L10n.t("未绑定", "Unbound")
+        case .all: label = ""
+        }
+
         return Button {
             // Tapping the active segment again goes back to the full grid.
             filter = active ? .all : target
@@ -525,6 +542,8 @@ struct InstalledAppsView: View {
         switch filter {
         case .unbound:
             return L10n.t("全部绑定", "Bind All")
+        case .source:
+            return L10n.t("刷新源", "Refresh")
         case .all:
             return ""
         case .bound:
@@ -543,15 +562,13 @@ struct InstalledAppsView: View {
         switch filter {
         case .bound:
             switch boundAction {
-            case .none:
-                break
-            case .downloadAll:
-                downloadAll()
-            case .updateAll:
-                startBatchUpdate()
+            case .none: break
+            case .downloadAll: downloadAll()
+            case .updateAll: startBatchUpdate()
             }
+        case .source:
+            Task { await checkSourceUpdates() }
         case .unbound:
-            // Open the candidate list straight away when we already have one.
             if github.candidates.isEmpty {
                 Task { await scanSources() }
             } else {
@@ -562,6 +579,18 @@ struct InstalledAppsView: View {
         }
     }
 
+    /// Refresh only the sources these apps came from.
+    private func checkSourceUpdates() async {
+        isScanning = true
+        defer { isScanning = false }
+        let ids = Set(downloadManager.installedApps.compactMap { app -> String? in
+            guard let repoID = SourceOriginStore.shared.repoID(for: app.bundleID),
+                  viewModel.getRepo(repoID) != nil else { return nil }
+            return repoID
+        })
+        for id in ids { await viewModel.fetchRepo(id: id) }
+    }
+
     /// Hand the .ipa to LiveContainer and remember which release we installed.
     private func performInstall(file: URL, app: LocalApp) {
         Task {
@@ -570,7 +599,11 @@ struct InstalledAppsView: View {
                 let publishedAt = github.updates[app.bundleID]?.publishedAt ?? Date()
                 InstalledReleaseStore.shared.set(app.bundleID, publishedAt: publishedAt)
             } else {
-                pendingInstall = PendingInstall(file: file, app: app)
+                NotificationManager.shared.show(
+                    title: L10n.t("安装失败", "Install failed"),
+                    message: L10n.t("无法把安装请求交给 LiveContainer，请确认已选择 LC 目录并处于多任务模式。",
+                                    "Could not hand the install to LiveContainer. Check the LC folder and multitask mode."),
+                    type: .error)
             }
         }
     }
@@ -631,7 +664,7 @@ struct InstalledAppsView: View {
         viewModel.checkForUpdates(installedApps: downloadManager.installedApps)
         await github.refresh(installedApps: downloadManager.installedApps,
                              storeApps: viewModel.displayApps)
-                await BoundSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps)
+                await BoundSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps, force: true)
         isScanning = false
     }
 
@@ -639,7 +672,7 @@ struct InstalledAppsView: View {
         isScanning = true
         await github.refresh(installedApps: downloadManager.installedApps,
                              storeApps: viewModel.displayApps)
-                await BoundSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps)
+                await BoundSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps, force: true)
         isScanning = false
         if github.candidates.isEmpty {
             NotificationManager.shared.show(
