@@ -90,7 +90,7 @@ struct AppDetailView: View {
                         Button {
                             launchApp(bundleID: app.bundleIdentifier)
                         } label: {
-                            Text("OPEN")
+                            Text(L10n.t("启动", "Open"))
                                 .font(.headline.bold())
                                 .foregroundColor(.white)
                                 .padding(.horizontal, 24)
@@ -244,7 +244,6 @@ struct DownloadButton: View {
     var body: some View {
         let downloadURL = URL(string: app.downloadURL)
         let installedVersion = downloadManager.getInstalledVersion(bundleID: app.bundleIdentifier)
-        let installedApp = downloadManager.installedApps.first { $0.bundleID == app.bundleIdentifier }
         let localURL = downloadURL.flatMap { downloadManager.getLocalFile(for: $0) }
         let localVersion = localURL.flatMap { IPAValidation.shortVersion(in: $0) }
         let pendingInstall = localURL != nil && (installedVersion == nil || localVersion != installedVersion)
@@ -287,17 +286,6 @@ struct DownloadButton: View {
                 downloadButton(title: L10n.t("获取", "Get"), url: url)
             }
 
-            if let installedApp {
-                Button { launch(installedApp) } label: {
-                    Text(L10n.t("启动", "Open"))
-                        .font(compact ? .caption.bold() : .headline.bold())
-                        .foregroundColor(.blue)
-                        .padding(.horizontal, compact ? 12 : 20)
-                        .padding(.vertical, 6)
-                        .background(Color.blue.opacity(0.15))
-                        .clipShape(Capsule())
-                }
-            }
         }
         .alert(Text(L10n.t("需要以多任务模式启动", "Multitask required")), isPresented: $showMultitaskGuide) {
             Button((L10n.t("知道了", "OK")), role: .cancel) { }
@@ -349,13 +337,6 @@ struct DownloadButton: View {
         }
     }
 
-    private func launch(_ localApp: LocalApp) {
-        let folder = localApp.url.lastPathComponent
-        var components = URLComponents(string: "livecontainer://livecontainer-launch")
-        components?.queryItems = [URLQueryItem(name: "bundle-name", value: folder)]
-        guard let url = components?.url else { return }
-        UIApplication.shared.open(url, options: [:], completionHandler: nil)
-    }
 
     func prepareFileForShare(_ url: URL) -> URL {
         let fileManager = FileManager.default
