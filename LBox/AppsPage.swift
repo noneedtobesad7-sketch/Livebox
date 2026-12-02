@@ -370,7 +370,8 @@ struct InstalledAppsView: View {
             .task {
                 BoundSourceFeed.repair(viewModel: viewModel)
                 await github.refresh(installedApps: downloadManager.installedApps,
-                                     storeApps: viewModel.displayApps)
+                                     storeApps: viewModel.displayApps,
+                                     excludingCandidatesFor: fileSourceBundleIDs)
                 await BoundSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps, force: true)
                 if sortRaw == "releaseDate" {
                     await releaseDates.refreshIfNeeded(downloadManager.installedApps)
@@ -749,7 +750,8 @@ struct InstalledAppsView: View {
         isScanning = true
         viewModel.checkForUpdates(installedApps: downloadManager.installedApps)
         await github.refresh(installedApps: downloadManager.installedApps,
-                             storeApps: viewModel.displayApps)
+                             storeApps: viewModel.displayApps,
+                             excludingCandidatesFor: fileSourceBundleIDs)
                 await BoundSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps, force: true)
         isScanning = false
     }
@@ -757,7 +759,8 @@ struct InstalledAppsView: View {
     private func scanSources() async {
         isScanning = true
         await github.refresh(installedApps: downloadManager.installedApps,
-                             storeApps: viewModel.displayApps)
+                             storeApps: viewModel.displayApps,
+                             excludingCandidatesFor: fileSourceBundleIDs)
                 await BoundSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps, force: true)
         isScanning = false
         let found = unboundWithCandidate.count

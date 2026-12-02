@@ -487,7 +487,8 @@ final class GitHubSourceCenter: ObservableObject {
 
     // MARK: Refresh
 
-    func refresh(installedApps: [LocalApp], storeApps: [AppItem]) async {
+    func refresh(installedApps: [LocalApp], storeApps: [AppItem],
+                 excludingCandidatesFor excluded: Set<String> = []) async {
         guard !isRefreshing, !installedApps.isEmpty else { return }
         isRefreshing = true
         defer { isRefreshing = false }
@@ -653,14 +654,21 @@ final class GitHubSourceCenter: ObservableObject {
         if !failedBundles.isEmpty {
             Logger.shared.warn("GitHub refresh: \(failedBundles.count) app(s) kept their previous state after an error")
         }
+        // Apps that already come from a store source are not "pending": they are never part of
+        // the binding flow, so they must not inflate this counter or the confirmation list.
+        pending = pending.filter { !excluded.contains($0.bundleID) }
         pending.sort { $0.appName.localizedCaseInsensitiveCompare($1.appName) == .orderedAscending }
         updates = newUpdates
         candidates = pending
         debugState = debug
-        if let error = lastError {
-            statusText = "GitHub: \(linked) confirmed, \(pending.count) pending · \(error)"
+        let confirmedText = L10n.t("已绑定 \(linked) 个", "\(linked) bound")
+        let pendingText = L10n.t("待确认 \(pending.count) 个", "\(pending.count) pending")
+        let interrupted = (lastError?.contains("取消") ?? false)
+            || (lastError?.lowercased().contains("cancel") ?? false)
+        if let error = lastError, !interrupted {
+            statusText = "\(confirmedText) · \(pendingText) · \(error)"
         } else {
-            statusText = "GitHub: \(linked) confirmed, \(pending.count) pending"
+            statusText = "\(confirmedText) · \(pendingText)"
         }
     }
 
