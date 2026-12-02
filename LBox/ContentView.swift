@@ -435,7 +435,14 @@ struct AppListRow: View {
                             .clipShape(Capsule())
                     }
                 }
-                if let r = app.sourceRepoName { Text("via " + r).font(.caption2).foregroundColor(.blue) }
+                HStack(spacing: 6) {
+                    if let r = app.sourceRepoName {
+                        Text("via " + r).font(.caption2).foregroundColor(.blue)
+                    }
+                    Text("v" + app.version)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
                 if let d = app.localizedDescription { Text(d).font(.caption).foregroundColor(.secondary).lineLimit(2) }
             }
             Spacer()

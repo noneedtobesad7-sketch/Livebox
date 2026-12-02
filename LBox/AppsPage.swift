@@ -214,6 +214,11 @@ struct InstalledAppsView: View {
     }
 
     /// Newest .ipa we can download for this app: GitHub binding first, then the store entry.
+    private func offeredVersion(for app: LocalApp) -> String? {
+        if let info = github.updates[app.bundleID] { return info.version }
+        return viewModel.bestStoreItem(for: app.bundleID)?.version
+    }
+
     private func updateURL(for app: LocalApp) -> URL? {
         if let info = github.updates[app.bundleID] {
             // Rolling-tag releases carry a date, not a version. If that release is not newer than
@@ -270,6 +275,11 @@ struct InstalledAppsView: View {
                     } else if filter == .unbound {
                         Button((L10n.t("检查来源", "Check Sources"))) {
                             Task { await scanSources() }
+                        }
+                        .disabled(isScanning)
+                    } else if filter == .source {
+                        Button(isScanning ? L10n.t("刷新中…", "Refreshing…") : L10n.t("刷新源", "Refresh Sources")) {
+                            Task { await checkSourceUpdates() }
                         }
                         .disabled(isScanning)
                     } else {
@@ -479,7 +489,10 @@ struct InstalledAppsView: View {
                         app: app,
                         filter: filter,
                         updateURL: updateURL(for: app),
-                        updatePublishedAt: github.updates[app.bundleID]?.publishedAt,
+                        updatePublishedAt: github.updates[app.bundleID]?.publishedAt
+                            ?? viewModel.bestStoreItem(for: app.bundleID)?.versionDate
+                                .flatMap { ISO8601DateFormatter().date(from: $0) },
+                        updateVersion: offeredVersion(for: app),
                         candidate: github.candidate(for: app.bundleID),
                         onDownload: { downloadManager.startDownload(url: $0) },
                         onInstall: { file in
@@ -552,6 +565,23 @@ struct InstalledAppsView: View {
         }
     }
 
+    private var pendingSourceApps: [LocalApp] {
+        sourceApps.filter { updateURL(for: $0) != nil }
+    }
+
+    private var missingSourceApps: [LocalApp] {
+        pendingSourceApps.filter { app in
+            guard let url = updateURL(for: app) else { return false }
+            return downloadManager.getLocalFile(for: url) == nil
+                && downloadManager.downloadStates[url] == nil
+        }
+    }
+
+    private var sourceAction: BoundAction {
+        if pendingSourceApps.isEmpty { return .none }
+        return missingSourceApps.isEmpty ? .updateAll : .downloadAll
+    }
+
     private var boundAction: BoundAction {
         if pendingUpdateApps.isEmpty { return .none }
         return missingDownloadApps.isEmpty ? .updateAll : .downloadAll
@@ -562,7 +592,14 @@ struct InstalledAppsView: View {
         case .unbound:
             return L10n.t("全部绑定", "Bind All")
         case .source:
-            return L10n.t("刷新源", "Refresh")
+            switch sourceAction {
+            case .none:
+                return L10n.t("未发现更新", "No Updates")
+            case .downloadAll:
+                return L10n.t("全部下载", "Download All")
+            case .updateAll:
+                return L10n.t("全部更新", "Update All")
+            }
         case .all:
             return ""
         case .bound:
@@ -582,11 +619,15 @@ struct InstalledAppsView: View {
         case .bound:
             switch boundAction {
             case .none: break
-            case .downloadAll: downloadAll()
-            case .updateAll: startBatchUpdate()
+            case .downloadAll: downloadAll(boundApps)
+            case .updateAll: startBatchUpdate(boundApps)
             }
         case .source:
-            Task { await checkSourceUpdates() }
+            switch sourceAction {
+            case .none: break
+            case .downloadAll: downloadAll(sourceApps)
+            case .updateAll: startBatchUpdate(sourceApps)
+            }
         case .unbound:
             if github.candidates.isEmpty {
                 Task { await scanSources() }
@@ -616,6 +657,8 @@ struct InstalledAppsView: View {
         }
         walk(viewModel.savedRepos)
         for id in repoIDs { await viewModel.fetchRepo(id: id) }
+        // fetchRepo only refreshes the cached list; the row buttons read the comparison result.
+        viewModel.checkForUpdates(installedApps: downloadManager.installedApps)
     }
 
     /// Hand the .ipa to LiveContainer and remember which release we installed.
@@ -637,12 +680,15 @@ struct InstalledAppsView: View {
 
     /// Serial batch update: LiveContainer's install dialog takes over the screen, so the next app
     /// may only be handed over once the previous one really finished.
-    private func startBatchUpdate() {
+    private func startBatchUpdate(_ apps: [LocalApp]) {
         guard LCEnvironment.canInstallInPlace else {
             showMultitaskGuide = true
             return
         }
-        let queue = missingDownloadApps.isEmpty ? pendingUpdateApps : missingDownloadApps
+        let queue = apps.filter { app in
+            guard let url = updateURL(for: app) else { return false }
+            return downloadManager.getLocalFile(for: url) != nil
+        }
         guard !queue.isEmpty else { return }
         batchQueue = queue.map { $0 }
         runNextBatchUpdate()
@@ -677,8 +723,8 @@ struct InstalledAppsView: View {
         }
     }
 
-    private func downloadAll() {
-        for app in boundApps {
+    private func downloadAll(_ apps: [LocalApp]) {
+        for app in apps {
             guard let url = updateURL(for: app) else { continue }
             if downloadManager.getLocalFile(for: url) != nil { continue }
             if downloadManager.downloadStates[url] != nil { continue }
@@ -781,6 +827,7 @@ struct InstalledAppRow: View {
     let filter: AppsFilter
     let updateURL: URL?
     let updatePublishedAt: Date?
+    let updateVersion: String?
     let candidate: SourceCandidate?
     let onDownload: (URL) -> Void
     let onInstall: (URL) -> Void
@@ -830,6 +877,21 @@ struct InstalledAppRow: View {
     }
 
     /// Unbound: one candidate -> Bind, none -> Unknown (opens the manual binding form).
+    /// Version first: the local ipa is stale when the offered build is newer. Dates are only a
+    /// fallback for rolling tags, where both versions are identical but the release is newer.
+    private func isLocalStale(_ local: URL, offeredVersion: String?, offeredDate: Date?) -> Bool {
+        let localVersion = IPAValidation.shortVersion(in: local)
+        if let offered = offeredVersion, let localVersion {
+            if VersionText.isNewer(offered, than: localVersion) { return true }
+            if VersionText.normalize(offered) == VersionText.normalize(localVersion) { return false }
+            return false
+        }
+        guard let offeredDate else { return false }
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: local.path),
+              let modified = attrs[.modificationDate] as? Date else { return false }
+        return modified < offeredDate.addingTimeInterval(-60)
+    }
+
     @ViewBuilder private var unboundTrailing: some View {
         if candidate != nil {
             Button((L10n.t("绑定", "Bind"))) { onBind(app) }
@@ -857,9 +919,9 @@ struct InstalledAppRow: View {
                     EmptyView()
                 }
             } else if let local = downloadManager.getLocalFile(for: url) {
-                if downloadManager.isLocalIPAStale(local, than: updatePublishedAt) {
+                if isLocalStale(local, offeredVersion: updateVersion, offeredDate: updatePublishedAt) {
                     // The local copy predates the offered release: downloading is the useful action.
-                    Button((L10n.t("下载", "Download"))) { onDownload(url) }
+                    Button((L10n.t("更新", "Update"))) { onDownload(url) }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                 } else {
@@ -868,7 +930,7 @@ struct InstalledAppRow: View {
                         .controlSize(.small)
                 }
             } else {
-                Button((L10n.t("下载", "Download"))) { onDownload(url) }
+                Button((L10n.t("更新", "Update"))) { onDownload(url) }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
             }
