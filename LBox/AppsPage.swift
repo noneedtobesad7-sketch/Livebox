@@ -358,7 +358,8 @@ struct InstalledAppsView: View {
                 AppSwitcherSheet(apps: downloadManager.installedApps)
             }
             .sheet(isPresented: $showAllSources) {
-                SourceConfirmationSheet(bundleIDFilter: nil)
+                SourceConfirmationSheet(bundleIDFilter: nil,
+                                        allowedBundleIDs: Set(unboundApps.map { $0.bundleID }))
             }
             .sheet(item: $bindTarget) { app in
                 SourceConfirmationSheet(bundleIDFilter: app.bundleID)
@@ -582,12 +583,18 @@ struct InstalledAppsView: View {
         return missingSourceApps.isEmpty ? .updateAll : .downloadAll
     }
 
+    /// Unbound apps that already have a GitHub candidate, i.e. rows whose button reads "Bind".
+    private var unboundWithCandidate: [LocalApp] {
+        unboundApps.filter { github.candidate(for: $0.bundleID) != nil }
+    }
+
     /// "No updates" must look inert in both tabs, not only in Bound.
     private var batchActionIsEmpty: Bool {
         switch filter {
         case .bound: return boundAction == .none
         case .source: return sourceAction == .none
-        default: return false
+        case .unbound: return unboundWithCandidate.isEmpty
+        case .all: return false
         }
     }
 
@@ -638,11 +645,8 @@ struct InstalledAppsView: View {
             case .updateAll: startBatchUpdate(sourceApps)
             }
         case .unbound:
-            if github.candidates.isEmpty {
-                Task { await scanSources() }
-            } else {
-                showAllSources = true
-            }
+            // The scan lives in the toolbar; this button only opens the confirmed-candidate list.
+            if !unboundWithCandidate.isEmpty { showAllSources = true }
         case .all:
             break
         }
@@ -756,14 +760,19 @@ struct InstalledAppsView: View {
                              storeApps: viewModel.displayApps)
                 await BoundSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps, force: true)
         isScanning = false
-        if github.candidates.isEmpty {
+        let found = unboundWithCandidate.count
+        if found == 0 {
             NotificationManager.shared.show(
                 title: L10n.t("检查来源", "Check Sources"),
                 message: L10n.t("没有找到可绑定的源", "No bindable source found"),
                 type: .error
             )
         } else {
-            showAllSources = true
+            NotificationManager.shared.show(
+                title: L10n.t("检查来源", "Check Sources"),
+                message: L10n.t("发现 \(found) 个可绑定源，点「全部绑定」查看", "\(found) bindable source(s). Tap Bind All to review."),
+                type: .success
+            )
         }
     }
 

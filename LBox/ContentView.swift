@@ -1690,23 +1690,33 @@ struct ShareSheet: UIViewControllerRepresentable { let activityItems: [Any]; fun
 struct SourceConfirmationSheet: View {
     /// nil = every candidate ("Bind All"); otherwise only the tapped app's candidate.
     let bundleIDFilter: String?
+    /// Candidates for apps that already belong to a store source must never appear here.
+    let allowedBundleIDs: Set<String>?
     @ObservedObject var center = GitHubSourceCenter.shared
     @Environment(\.dismiss) private var dismiss
-    
-    init(bundleIDFilter: String? = nil) {
+
+    init(bundleIDFilter: String? = nil, allowedBundleIDs: Set<String>? = nil) {
         self.bundleIDFilter = bundleIDFilter
+        self.allowedBundleIDs = allowedBundleIDs
     }
-    
+
     private var items: [SourceCandidate] {
-        guard let filter = bundleIDFilter else { return center.candidates }
-        return center.candidates.filter { $0.bundleID == filter }
+        var list = center.candidates
+        if let filter = bundleIDFilter {
+            list = list.filter { $0.bundleID == filter }
+        }
+        if let allowed = allowedBundleIDs {
+            list = list.filter { allowed.contains($0.bundleID) }
+        }
+        return list
     }
     
     var body: some View {
         NavigationStack {
             List {
                 Section {
-                    Text("Confirming binds this repository to the app permanently; updates are then checked against it only. Found via download history > your sources > GitHub search.")
+                    Text(L10n.t("确认后会把这个仓库与 App 永久绑定，之后只按它检查更新。来源：下载记录 › 我的源文件 › GitHub 搜索。",
+                                "Confirming binds this repository to the app permanently; updates are then checked against it only. Found via download history > your sources > GitHub search."))
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -1714,7 +1724,7 @@ struct SourceConfirmationSheet: View {
                     SourceCandidateRow(candidate: candidate)
                 }
             }
-            .navigationTitle("Confirm Update Source")
+            .navigationTitle(L10n.t("确认是否绑定", "Confirm Binding"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
