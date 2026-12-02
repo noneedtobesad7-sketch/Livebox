@@ -459,8 +459,8 @@ struct InstalledAppsView: View {
                 }
                 .background(Color.accentColor.opacity(0.15))
                 .clipShape(RoundedRectangle(cornerRadius: 10))
-                .disabled(isScanning || (filter == .bound && boundAction == .none))
-                .opacity(filter == .bound && boundAction == .none ? 0.5 : 1)
+                .disabled(isScanning || batchActionIsEmpty)
+                .opacity(batchActionIsEmpty ? 0.5 : 1)
                 .frame(width: 100)
             }
         }
@@ -580,6 +580,15 @@ struct InstalledAppsView: View {
     private var sourceAction: BoundAction {
         if pendingSourceApps.isEmpty { return .none }
         return missingSourceApps.isEmpty ? .updateAll : .downloadAll
+    }
+
+    /// "No updates" must look inert in both tabs, not only in Bound.
+    private var batchActionIsEmpty: Bool {
+        switch filter {
+        case .bound: return boundAction == .none
+        case .source: return sourceAction == .none
+        default: return false
+        }
     }
 
     private var boundAction: BoundAction {
