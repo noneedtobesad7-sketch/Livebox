@@ -195,6 +195,7 @@ Settings › Logs › Export log and send `app.log` (home path is replaced with 
 | 2.1.0 – 2.1.9 | Backup redesign (latest/current/snapshot), settings rework, download segments, multitask install restored |
 | 2.2.0 – 2.2.1 | Storage access fallback, open-source license page |
 | **2.3.0 – 2.3.2** | Source/binding split, Sources tab, five-state store button, two refresh intervals, single open button |
+| **2.3.3 – 2.3.6** | Source-tab batch states and refresh progress, Update/Install labels, version-based staleness, tighter Binding flow (scan-only source check) |
 
 Full notes: [Releases](https://github.com/noneedtobesad7-sketch/Livebox/releases).
 
@@ -206,7 +207,7 @@ No Mac needed — GitHub Actions produces the unsigned build:
 edit → push → Actions "Unsigned Build (Artifact)" → download Livebox-IPA.zip → unzip for Livebox.ipa
 ```
 
-- The project uses `objectVersion = 77`, so **Xcode 26+** is required (switch `runs-on` to `macos-26` if CI complains)
+- The project uses `objectVersion = 77`, so **Xcode 26+** is required. CI defaults to `macos-latest`; switch `runs-on` to `macos-26` when the queue stalls (an Xcode 16 / iOS 18 SDK build reverts the UI to the old look)
 - Only SPM dependency: ZIPFoundation 0.9.20
 - Bundle ID: `NNSAD.Livebox`
 

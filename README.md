@@ -200,6 +200,7 @@ Livebox 会每 2 秒轮询已装版本、最长 120 秒，但只有 LC 那边点
 | 2.1.0 – 2.1.9 | 备份体系重构（保留/备份/快照）、设置四区、下载页三段、恢复多任务安装 |
 | 2.2.0 – 2.2.1 | 下载授权兜底、开源许可页 |
 | **2.3.0 – 2.3.2** | 源文件/我的绑定分组、源文件栏、商店按钮五态、两组刷新频率、单启动按钮 |
+| **2.3.3 – 2.3.6** | 源文件栏批量三态与「刷新源」进度、行内「更新/安装」区分、按版本判定过期、未绑定绑定流程收敛（检查来源只扫描） |
 
 完整说明见 [Releases](https://github.com/noneedtobesad7-sketch/Livebox/releases)。
 
@@ -211,7 +212,7 @@ Livebox 会每 2 秒轮询已装版本、最长 120 秒，但只有 LC 那边点
 改代码 → push → Actions「Unsigned Build (Artifact)」→ 下载 Livebox-IPA.zip → 解压得 Livebox.ipa
 ```
 
-- 工程 `objectVersion = 77`，需要 **Xcode 26+**（CI 版本不符时把 `runs-on` 改成 `macos-26`）
+- 工程 `objectVersion = 77`，需要 **Xcode 26+**；CI 默认 `macos-latest`，长期排队时改用 `macos-26`（用 Xcode 16 / iOS 18 SDK 构建会让界面退回旧样式）
 - 依赖仅 SPM：ZIPFoundation 0.9.20
 - Bundle ID：`NNSAD.Livebox`
 
