@@ -321,11 +321,17 @@ struct DownloadButton: View {
             guard LCEnvironment.canInstallInPlace else { showMultitaskGuide = true; return }
             if let problem = IPAValidation.problem(with: localURL) { installProblem = problem; return }
             Task {
+                let before = downloadManager.installedApps
+                    .first { $0.bundleID == app.bundleIdentifier }
+                    .flatMap { downloadManager.installDate(for: $0) }
                 let handedOff = await downloadManager.handOffToLiveContainer(localURL)
                 if handedOff {
-                    InstalledReleaseStore.shared.set(app.bundleIdentifier,
-                                                     publishedAt: app.versionDate.flatMap { ISO8601DateFormatter().date(from: $0) } ?? Date())
-                    downloadManager.watchInstalledVersion(for: app.bundleIdentifier, from: nil)
+                    let publishedAt = app.versionDate.flatMap { ISO8601DateFormatter().date(from: $0) } ?? Date()
+                    downloadManager.watchInstalledVersion(for: app.bundleIdentifier, from: installedVersion) {
+                        downloadManager.confirmInstallIfChanged(bundleID: app.bundleIdentifier,
+                                                                before: before,
+                                                                publishedAt: publishedAt)
+                    }
                 }
             }
         } label: {

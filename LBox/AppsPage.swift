@@ -679,10 +679,15 @@ struct InstalledAppsView: View {
     /// Hand the .ipa to LiveContainer and remember which release we installed.
     private func performInstall(file: URL, app: LocalApp) {
         Task {
+            let before = downloadManager.installDate(for: app)
             let handedOff = await downloadManager.handOffToLiveContainer(file, app: app)
             if handedOff {
                 let publishedAt = github.updates[app.bundleID]?.publishedAt ?? Date()
-                InstalledReleaseStore.shared.set(app.bundleID, publishedAt: publishedAt)
+                downloadManager.watchInstalledVersion(for: app.bundleID, from: app.version) {
+                    downloadManager.confirmInstallIfChanged(bundleID: app.bundleID,
+                                                            before: before,
+                                                            publishedAt: publishedAt)
+                }
             } else {
                 NotificationManager.shared.show(
                     title: L10n.t("安装失败", "Install failed"),
@@ -903,10 +908,11 @@ struct InstalledAppRow: View {
     /// fallback for rolling tags, where both versions are identical but the release is newer.
     private func isLocalStale(_ local: URL, offeredVersion: String?, offeredDate: Date?) -> Bool {
         let localVersion = IPAValidation.shortVersion(in: local)
-        if let offered = offeredVersion, let localVersion {
-            if VersionText.isNewer(offered, than: localVersion) { return true }
-            if VersionText.normalize(offered) == VersionText.normalize(localVersion) { return false }
-            return false
+        // Only numeric pairs can be compared as versions; "nightly" vs "0.1.0" is not a version
+        // comparison, and treating it as one kept the row on "Update" after a fresh download.
+        if let offered = offeredVersion, let localVersion,
+           VersionText.isNumeric(offered), VersionText.isNumeric(localVersion) {
+            return VersionText.isNewer(offered, than: localVersion)
         }
         guard let offeredDate else { return false }
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: local.path),

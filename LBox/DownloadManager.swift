@@ -1156,6 +1156,7 @@ class DownloadManager: NSObject, ObservableObject {
             // caller only reaches this path for a release it considers downloadable, so drop the
             // old copy instead of returning without any feedback.
             try? FileManager.default.removeItem(at: existing)
+            forgetHistory(forFileNamed: existing.lastPathComponent)
             var map = remoteLocalMap
             map.removeValue(forKey: url.absoluteString)
             remoteLocalMap = map
@@ -1240,6 +1241,27 @@ class DownloadManager: NSObject, ObservableObject {
         )
         downloadHistory.insert(record, at: 0)
         saveDownloadHistory()
+    }
+
+    /// Drops history rows whose file is about to be replaced by a re-download, so the list does
+    /// not briefly show them as "file deleted".
+    func forgetHistory(forFileNamed name: String) {
+        let before = downloadHistory.count
+        downloadHistory.removeAll { $0.fileName == name }
+        if downloadHistory.count != before { saveDownloadHistory() }
+    }
+
+    /// LC's install dialog can be cancelled. Only record the release date when the bundle really
+    /// changed after the hand-off, otherwise the app would look "already latest" forever.
+    func confirmInstallIfChanged(bundleID: String, since before: Date?, publishedAt: Date) {
+        guard let app = installedApps.first(where: { $0.bundleID == bundleID }) else { return }
+        let now = installDate(for: app)
+        if let now, before == nil || now > before!.addingTimeInterval(30) {
+            InstalledReleaseStore.shared.set(bundleID, publishedAt: publishedAt)
+            Logger.shared.log("Install confirmed: \(bundleID)")
+        } else {
+            Logger.shared.log("Install not confirmed (cancelled?): \(bundleID)")
+        }
     }
 
     func recalcDownloadsSize() {
