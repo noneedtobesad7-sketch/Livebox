@@ -114,7 +114,8 @@ struct InstalledAppsView: View {
     @State private var pendingInstall: PendingInstall? = nil
     @State private var manualTarget: LocalApp? = nil
     @State private var shareURL: URL? = nil
-    @State private var showSwitcher = false
+    @State private var didCheckUpdates = false
+    @State private var didScanSources = false
     @State private var isScanning = false
     @State private var showMultitaskGuide = false
     @State private var batchQueue: [LocalApp] = []
@@ -248,21 +249,16 @@ struct InstalledAppsView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 10) {
+                HStack {
+                    countBar
+                    Spacer(minLength: 0)
+                }
                 segmented
                 searchRow
                 content
             }
             .navigationTitle(Text(L10n.t("我的应用", "My Apps")))
             .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button {
-                        showSwitcher = true
-                    } label: {
-                        Text(L10n.t("切换应用", "Switch app"))
-                            .font(.subheadline.weight(.semibold))
-                    }
-                    .accessibilityLabel(Text(L10n.t("切换应用", "Switch app")))
-                }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     if filter == .all {
                         Menu {
@@ -357,9 +353,6 @@ struct InstalledAppsView: View {
                 Text(L10n.t("下一步在分享面板里选择 LiveContainer，由它打补丁并完成安装；装好后切回这里可以继续下一个。",
                             "Pick LiveContainer in the share sheet so it can patch and install the app. Come back here for the next one."))
             }
-            .sheet(isPresented: $showSwitcher) {
-                AppSwitcherSheet(apps: downloadManager.installedApps)
-            }
             .sheet(isPresented: $showAllSources) {
                 SourceConfirmationSheet(bundleIDFilter: nil,
                                         allowedBundleIDs: Set(unboundApps.map { $0.bundleID }))
@@ -381,6 +374,10 @@ struct InstalledAppsView: View {
                 }
             }
             .onAppear { downloadManager.refreshInstalledApps() }
+            .onChange(of: filter) { _ in
+                didCheckUpdates = false
+                didScanSources = false
+            }
             .onChange(of: sortRaw) { value in
                 guard value == "releaseDate" else { return }
                 Task { await releaseDates.refreshIfNeeded(downloadManager.installedApps) }
@@ -390,6 +387,81 @@ struct InstalledAppsView: View {
 
     private var installAlertBinding: Binding<Bool> {
         Binding(get: { pendingInstall != nil }, set: { if !$0 { pendingInstall = nil } })
+    }
+
+    // MARK: - Count bar
+
+    private var segmentApps: [LocalApp] {
+        switch filter {
+        case .all: return downloadManager.installedApps
+        case .source: return sourceApps
+        case .bound: return boundApps
+        case .unbound: return unboundApps
+        }
+    }
+
+    /// Same rule as the row button: a local ipa that predates the offered release shows "Update".
+    private func localIsStale(_ local: URL, app: LocalApp) -> Bool {
+        let offered = offeredVersion(for: app)
+        let offeredDate = github.updates[app.bundleID]?.publishedAt
+        let localVersion = downloadManager.ipaVersion(local)
+        if let offered, let localVersion, VersionText.isNumeric(offered), VersionText.isNumeric(localVersion) {
+            return VersionText.isNewer(offered, than: localVersion)
+        }
+        guard let offeredDate else { return false }
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: local.path),
+              let modified = attrs[.modificationDate] as? Date else { return false }
+        return modified < offeredDate.addingTimeInterval(-60)
+    }
+
+    private var pendingUpdateCount: Int {
+        segmentApps.filter { app in
+            guard let url = updateURL(for: app) else { return false }
+            guard let local = downloadManager.getLocalFile(for: url) else { return true }
+            return localIsStale(local, app: app)
+        }.count
+    }
+
+    private var pendingInstallCount: Int {
+        segmentApps.filter { app in
+            guard let url = updateURL(for: app),
+                  let local = downloadManager.getLocalFile(for: url) else { return false }
+            return !localIsStale(local, app: app)
+        }.count
+    }
+
+    /// Read-only summary; extra fields appear only after the matching check has run.
+    private var countBar: some View {
+        HStack(spacing: 10) {
+            Text(L10n.t("应用数量：\(segmentApps.count)", "Apps: \(segmentApps.count)"))
+                .font(.footnote.weight(.medium))
+            if filter == .unbound {
+                if didScanSources {
+                    let unknown = max(0, unboundApps.count - unboundWithCandidate.count)
+                    if unknown > 0 {
+                        Text(L10n.t("未知：\(unknown)", "Unknown: \(unknown)"))
+                            .font(.footnote).foregroundColor(.secondary)
+                    }
+                    if unboundWithCandidate.count > 0 {
+                        Text(L10n.t("待确认：\(unboundWithCandidate.count)", "To confirm: \(unboundWithCandidate.count)"))
+                            .font(.footnote).foregroundColor(.orange)
+                    }
+                }
+            } else if didCheckUpdates {
+                if pendingUpdateCount > 0 {
+                    Text(L10n.t("待更新：\(pendingUpdateCount)", "Updates: \(pendingUpdateCount)"))
+                        .font(.footnote).foregroundColor(.blue)
+                }
+                if pendingInstallCount > 0 {
+                    Text(L10n.t("待安装：\(pendingInstallCount)", "To install: \(pendingInstallCount)"))
+                        .font(.footnote).foregroundColor(.green)
+                }
+            }
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 6)
+        .background(Capsule().fill(Color(uiColor: .secondarySystemBackground)))
+        .fixedSize()
     }
 
     // MARK: - Top bars
@@ -681,6 +753,7 @@ struct InstalledAppsView: View {
         // fetchRepo only refreshes the cached list; the row buttons read the comparison result.
         viewModel.checkForUpdates(installedApps: downloadManager.installedApps)
 
+        didCheckUpdates = true
         let withUpdates = pendingSourceApps.count
         if repoIDs.isEmpty {
             NotificationManager.shared.show(
@@ -808,6 +881,7 @@ struct InstalledAppsView: View {
                              storeApps: viewModel.displayApps,
                              excludingCandidatesFor: fileSourceBundleIDs)
         await BoundSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps, force: true)
+        didCheckUpdates = true
 
         let checked = boundApps.count
         let updates = connectedUpdatesCount()
@@ -859,6 +933,7 @@ struct InstalledAppsView: View {
                              discovering: true)
         await BoundSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps, force: true)
         isScanning = false
+        didScanSources = true
 
         let found = unboundWithCandidate.count
         let reasons = github.scanFailures.values
