@@ -150,6 +150,8 @@ struct BoundSource: Codable, Sendable {
     var state: SourceState
     var confidence: SourceConfidence
     var updatedAt: Date
+    /// Last known display name, so the bound feed still shows "Fushi" after the app is deleted.
+    var appName: String? = nil
 }
 
 /// Transfer payload for exporting/importing bindings between installs.
@@ -419,7 +421,16 @@ final class GitHubProvenanceStore: ObservableObject {
 
     func setRef(_ ref: GitHubSourceRef, state: SourceState, confidence: SourceConfidence, for bundleID: String) {
         guard !bundleID.isEmpty, bundleID != "unknown" else { return }
-        sources[bundleID] = BoundSource(ref: ref, state: state, confidence: confidence, updatedAt: Date())
+        sources[bundleID] = BoundSource(ref: ref, state: state, confidence: confidence,
+                                        updatedAt: Date(), appName: sources[bundleID]?.appName)
+        save()
+    }
+
+    /// Written every time the app is seen installed; never cleared on uninstall.
+    func setAppName(_ name: String, for bundleID: String) {
+        guard !name.isEmpty, var bound = sources[bundleID], bound.appName != name else { return }
+        bound.appName = name
+        sources[bundleID] = bound
         save()
     }
 

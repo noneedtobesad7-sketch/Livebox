@@ -134,7 +134,11 @@ enum BoundSourceFeed {
 
         var apps: [[String: Any]] = []
         for (bundleID, bound) in bindings {
-            let appName = installedApps.first(where: { $0.bundleID == bundleID })?.name
+            let installedApp = installedApps.first(where: { $0.bundleID == bundleID })
+            if let name = installedApp?.name, !name.isEmpty {
+                GitHubProvenanceStore.shared.setAppName(name, for: bundleID)
+            }
+            let appName = installedApp?.name ?? bound.appName
             let list = await releases(for: bound.ref)
             let usable = list.filter { !$0.draft && (includePrereleases || !$0.prerelease) && $0.ipaAsset(matching: appName) != nil }
             // Prefer real version numbers: a repo can keep a non-numeric tag ("test-pre",
@@ -145,12 +149,11 @@ enum BoundSourceFeed {
                   let asset = latest.ipaAsset(matching: appName) else {
                 // Keep the app visible with a note instead of dropping it from the store: a failed
                 // request (rate limit, offline) is not the same as "not bound any more".
-                let installed = installedApps.first { $0.bundleID == bundleID }
                 let known = GitHubSourceCenter.shared.updates[bundleID]
                 var entry: [String: Any] = [
-                    "name": appName ?? installed?.name ?? bundleID,
+                    "name": appName ?? bundleID,
                     "bundleIdentifier": bundleID,
-                    "version": known?.version ?? installed?.version ?? "?",
+                    "version": known?.version ?? installedApp?.version ?? "?",
                     "downloadURL": known?.downloadURL ?? "",
                     "localizedDescription": L10n.t("无法检查更新（API 限额或网络）",
                                                    "Update check unavailable (rate limit or network)")
