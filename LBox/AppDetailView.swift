@@ -327,9 +327,9 @@ struct DownloadButton: View {
                 let handedOff = await downloadManager.handOffToLiveContainer(localURL)
                 if handedOff {
                     let publishedAt = app.versionDate.flatMap { ISO8601DateFormatter().date(from: $0) } ?? Date()
-                    downloadManager.watchInstalledVersion(for: app.bundleIdentifier, from: installedVersion) {
+                    downloadManager.watchInstalledVersion(for: app.bundleIdentifier, from: nil) {
                         downloadManager.confirmInstallIfChanged(bundleID: app.bundleIdentifier,
-                                                                before: before,
+                                                                since: before,
                                                                 publishedAt: publishedAt)
                     }
                 }

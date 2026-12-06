@@ -685,7 +685,7 @@ struct InstalledAppsView: View {
                 let publishedAt = github.updates[app.bundleID]?.publishedAt ?? Date()
                 downloadManager.watchInstalledVersion(for: app.bundleID, from: app.version) {
                     downloadManager.confirmInstallIfChanged(bundleID: app.bundleID,
-                                                            before: before,
+                                                            since: before,
                                                             publishedAt: publishedAt)
                 }
             } else {
