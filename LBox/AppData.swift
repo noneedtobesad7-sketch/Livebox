@@ -587,6 +587,7 @@ class AppStoreViewModel: ObservableObject {
             savedRepos = decoded
             sortRepos()
             migrateDeprecatedSources()
+            promoteBundledSourceFolder()
             applyRecommendedOffOnce()
             return
         }
@@ -598,6 +599,7 @@ class AppStoreViewModel: ObservableObject {
             savedRepos = decoded
             sortRepos()
             migrateDeprecatedSources()
+            promoteBundledSourceFolder()
             applyRecommendedOffOnce()
             // Save to new file location
             saveRepos()
@@ -642,6 +644,42 @@ class AppStoreViewModel: ObservableObject {
             saveRepos()
             Logger.shared.log("Repos: bundled sources disabled on first launch")
         }
+    }
+
+    /// The built-in sources used to live inside a "Recommended" folder. Flattening it keeps the
+    /// new source-manager header as the only title, and each child keeps the state it effectively
+    /// had (a disabled folder means disabled children).
+    private func promoteBundledSourceFolder() {
+        let bundledNames: Set<String> = ["recommended", "推荐", "推荐源"]
+        var promoted = 0
+        var flattened: [SavedRepo] = []
+        for repo in savedRepos {
+            guard repo.repoListURL == nil,
+                  let children = repo.children,
+                  bundledNames.contains(repo.name.lowercased()) else {
+                flattened.append(repo)
+                continue
+            }
+            for child in children {
+                var promotedChild = child
+                promotedChild.isEnabled = repo.isEnabled && child.isEnabled
+                flattened.append(promotedChild)
+            }
+            promoted += children.count
+        }
+        guard promoted > 0 else { return }
+        backupReposFile()
+        savedRepos = flattened
+        saveRepos()
+        Logger.shared.log("Repos: promoted \(promoted) built-in sources out of the folder")
+    }
+
+    private func backupReposFile() {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: reposFileURL.path) else { return }
+        let backup = reposFileURL.deletingPathExtension().appendingPathExtension("json.bak")
+        try? fm.removeItem(at: backup)
+        try? fm.copyItem(at: reposFileURL, to: backup)
     }
 
     func getEnabledLeafRepos() -> [SavedRepo] {
@@ -991,9 +1029,11 @@ class AppStoreViewModel: ObservableObject {
             return
         }
         
-        // The bundled sources are numerous; leaving them on by default burns the hourly GitHub
-        // quota before the user even opens the store.
-        savedRepos = [SavedRepo(folderName: "Recommended", children: children, isEnabled: false)]
+        // Seed the bundled sources as top-level rows: the source manager header is the only title,
+        // so there is no extra "Recommended" row to strip later. They start enabled so the first
+        // fetch fills in names and app counts; the first-launch migration turns bundled defaults
+        // off afterwards.
+        savedRepos = children
         saveRepos()
         Task { await fetchAllRepos() }
     }

@@ -1352,7 +1352,7 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var updatesSection: some View {
-        Section(L10n.t("应用更新", "App updates")) {
+        Section(L10n.t("应用", "App")) {
             Toggle(L10n.t("自动检查更新", "Check for updates automatically"), isOn: $autoCheckUpdates)
             Picker(L10n.t("自动检查频率", "Check frequency"), selection: $updateCheckSeconds2) {
                 Text(L10n.t("每 8 小时", "Every 8 hours")).tag(28800)
@@ -1452,7 +1452,7 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var repositoriesSection: some View {
-                Section(L10n.t("源", "Sources")) {
+                Section(L10n.t("源管理", "Source management")) {
                     NavigationLink(L10n.t("管理源", "Manage sources")) { RepoManagementView(viewModel: viewModel, parentID: nil) }
                     Picker("Sort Repos By", selection: $viewModel.repoSortOrder) {
                         ForEach(RepoSortOption.allCases) { option in
@@ -1593,6 +1593,47 @@ struct LicensesView: View {
 }
 
 // [RepoManagementView and helpers preserved]
+/// Group header used by the source manager: one compass badge, the group name, a right-aligned
+/// summary and - for the two local feeds - the file that gets rewritten.
+private struct SourceGroupHeader: View {
+    let title: String
+    let summary: String
+    var path: String? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Color(uiColor: .secondarySystemFill))
+                        .frame(width: 30, height: 30)
+                    Image(systemName: "safari.fill")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundColor(.secondary)
+                }
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(.primary)
+                Spacer(minLength: 8)
+                Text(summary)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .multilineTextAlignment(.trailing)
+            }
+            if let path {
+                Text(path)
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .padding(.leading, 40)
+            }
+        }
+        .textCase(nil)
+        .padding(.vertical, 6)
+    }
+}
+
 struct RepoManagementView: View {
     @Environment(\.editMode) private var editMode
     @ObservedObject var viewModel: AppStoreViewModel; let parentID: String?
@@ -1635,29 +1676,94 @@ struct RepoManagementView: View {
                 if !isReadOnly { Button(role: .destructive) { viewModel.deleteRepo(id: repo.id) } label: { Label(repo.isFolder ? "Delete Folder" : "Delete", systemImage: "trash") } }
             }
     }
+    private var fileSourceSummary: String {
+        let sources = fileSourceRepos.reduce(0) { $0 + $1.totalRepoCount }
+        let apps = fileSourceRepos.reduce(0) { $0 + appCount(of: $1) }
+        return L10n.t("\(sources) 个源 · \(apps) 个应用", "\(sources) sources · \(apps) apps")
+    }
+
+    private var boundSummary: String {
+        let apps = boundRepos.reduce(0) { $0 + appCount(of: $1) }
+        return L10n.t("\(apps) 个应用", "\(apps) apps")
+    }
+
+    private var boundFeedPath: String? {
+        guard let url = boundRepos.compactMap({ $0.url }).first else { return nil }
+        return "file://" + url.path
+    }
+
+    /// The external links feed is written by the external-link feature; show where it will live.
+    private var externalFeedPath: String {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return "file://" + dir.appendingPathComponent("external_feed.json").path
+    }
+
+    private func appCount(of repo: SavedRepo) -> Int {
+        if let kids = repo.children { return kids.reduce(0) { $0 + appCount(of: $1) } }
+        return repo.appCount
+    }
+
     var body: some View {
         List {
-            Section(header: Text(L10n.t("我的源文件", "My sources"))) {
-                ForEach(fileSourceRepos) { repo in
-                    repoRow(repo)
-                }
-                .onDelete { offsets in
-                    if isReadOnly { return }
-                    offsets.forEach { index in
-                        if index < fileSourceRepos.count { viewModel.deleteRepo(id: fileSourceRepos[index].id) }
-                    }
-                }
-            }
-            if !boundRepos.isEmpty {
-                Section(header: Text(L10n.t("我的绑定", "My bindings"))) {
-                    ForEach(boundRepos) { repo in
+            if parentID == nil {
+                Section {
+                    ForEach(fileSourceRepos) { repo in
                         repoRow(repo)
                     }
                     .onDelete { offsets in
                         if isReadOnly { return }
                         offsets.forEach { index in
-                            if index < boundRepos.count { viewModel.deleteRepo(id: boundRepos[index].id) }
+                            if index < fileSourceRepos.count { viewModel.deleteRepo(id: fileSourceRepos[index].id) }
                         }
+                    }
+                } header: {
+                    SourceGroupHeader(
+                        title: L10n.t("我的源文件", "My sources"),
+                        summary: fileSourceSummary
+                    )
+                }
+                Section {
+                    if boundRepos.isEmpty {
+                        Text(L10n.t("还没有绑定", "No bindings yet"))
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                    } else {
+                        ForEach(boundRepos) { repo in
+                            repoRow(repo)
+                        }
+                        .onDelete { offsets in
+                            if isReadOnly { return }
+                            offsets.forEach { index in
+                                if index < boundRepos.count { viewModel.deleteRepo(id: boundRepos[index].id) }
+                            }
+                        }
+                    }
+                } header: {
+                    SourceGroupHeader(
+                        title: L10n.t("我的绑定", "My bindings"),
+                        summary: boundSummary,
+                        path: boundFeedPath
+                    )
+                }
+                Section {
+                    Text(L10n.t("还没有外链", "No external links yet"))
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                } header: {
+                    SourceGroupHeader(
+                        title: L10n.t("我的外链", "My external links"),
+                        summary: L10n.t("0 个应用", "0 apps"),
+                        path: externalFeedPath
+                    )
+                }
+            } else {
+                ForEach(displayedRepos) { repo in
+                    repoRow(repo)
+                }
+                .onDelete { offsets in
+                    if isReadOnly { return }
+                    offsets.forEach { index in
+                        if index < displayedRepos.count { viewModel.deleteRepo(id: displayedRepos[index].id) }
                     }
                 }
             }
