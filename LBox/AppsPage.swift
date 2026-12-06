@@ -907,7 +907,7 @@ struct InstalledAppRow: View {
     /// Version first: the local ipa is stale when the offered build is newer. Dates are only a
     /// fallback for rolling tags, where both versions are identical but the release is newer.
     private func isLocalStale(_ local: URL, offeredVersion: String?, offeredDate: Date?) -> Bool {
-        let localVersion = IPAValidation.shortVersion(in: local)
+        let localVersion = downloadManager.ipaVersion(local)
         // Only numeric pairs can be compared as versions; "nightly" vs "0.1.0" is not a version
         // comparison, and treating it as one kept the row on "Update" after a fresh download.
         if let offered = offeredVersion, let localVersion,

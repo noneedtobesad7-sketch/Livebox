@@ -540,6 +540,25 @@ class DownloadManager: NSObject, ObservableObject {
         set { UserDefaults.standard.set(newValue, forKey: "kRemoteLocalMap") }
     }
 
+    /// Cached package metadata: reading an .ipa means unzipping it, which is too slow to do for
+    /// every row during layout. Keyed by path + mtime + size, so a replaced file re-reads once.
+    private var ipaMetaCache: [String: (mtime: Date, size: Int, bundleID: String?, version: String?)] = [:]
+
+    func ipaMetadata(_ file: URL) -> (bundleID: String?, version: String?) {
+        let values = try? file.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+        let mtime = values?.contentModificationDate ?? .distantPast
+        let size = values?.fileSize ?? 0
+        if let hit = ipaMetaCache[file.path], hit.mtime == mtime, hit.size == size {
+            return (hit.bundleID, hit.version)
+        }
+        let bundleID = IPAValidation.bundleIdentifier(in: file)
+        let version = IPAValidation.shortVersion(in: file)
+        ipaMetaCache[file.path] = (mtime, size, bundleID, version)
+        return (bundleID, version)
+    }
+
+    func ipaVersion(_ file: URL) -> String? { ipaMetadata(file).version }
+
     func getLocalFile(for url: URL) -> URL? {
         if let path = remoteLocalMap[url.absoluteString], FileManager.default.fileExists(atPath: path) {
             return URL(fileURLWithPath: path)
@@ -1627,8 +1646,9 @@ class DownloadManager: NSObject, ObservableObject {
         let fm = FileManager.default
         guard let files = try? fm.contentsOfDirectory(at: currentDownloadFolder, includingPropertiesForKeys: nil) else { return nil }
         for file in files where file.pathExtension.lowercased() == "ipa" {
-            guard let bundleID = IPAValidation.bundleIdentifier(in: file), bundleID == app.bundleID else { continue }
-            if let version = IPAValidation.shortVersion(in: file), let installed = app.version, version != installed {
+            let meta = ipaMetadata(file)
+            guard let bundleID = meta.bundleID, bundleID == app.bundleID else { continue }
+            if let version = meta.version, let installed = app.version, version != installed {
                 continue
             }
             return file

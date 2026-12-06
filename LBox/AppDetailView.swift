@@ -245,7 +245,7 @@ struct DownloadButton: View {
         let downloadURL = URL(string: app.downloadURL)
         let installedVersion = downloadManager.getInstalledVersion(bundleID: app.bundleIdentifier)
         let localURL = downloadURL.flatMap { downloadManager.getLocalFile(for: $0) }
-        let localVersion = localURL.flatMap { IPAValidation.shortVersion(in: $0) }
+        let localVersion = localURL.flatMap { downloadManager.ipaVersion($0) }
         let installedDate = downloadManager.installedApps
             .first { $0.bundleID == app.bundleIdentifier }
             .flatMap { downloadManager.installDate(for: $0) }
