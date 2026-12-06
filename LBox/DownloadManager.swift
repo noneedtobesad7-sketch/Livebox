@@ -445,12 +445,6 @@ class DownloadManager: NSObject, ObservableObject {
         return startBatchUpdate(targets: targets)
     }
     
-    func cancelBatchUpdate() {
-        isBatchUpdating = false
-        batchRemainingTargets = []
-        batchTotalCount = 0
-        batchCurrentName = ""
-    }
     
     func downloadNextBatchItem() {
         guard isBatchUpdating else { return }
@@ -651,25 +645,7 @@ class DownloadManager: NSObject, ObservableObject {
         }
     }
     
-    func clearRetainedBackups() {
-        for backup in retainedBackups {
-            try? FileManager.default.removeItem(at: backupDirectory.appendingPathComponent(backup.backupPath))
-        }
-        retainedBackups.removeAll()
-        savePendingBackups()
-    }
     
-    var retainedBackupsSizeBytes: Int64 {
-        var total: Int64 = 0
-        for backup in retainedBackups {
-            let folder = backupDirectory.appendingPathComponent(backup.backupPath)
-            if let e = try? FileManager.default.attributesOfItem(atPath: folder.path),
-               let s = e[.size] as? Int64 {
-                total += s
-            }
-        }
-        return total
-    }
     
     /// Puts the retained version of an app back in place. Data containers are untouched.
     func restoreRetainedBackup(_ backup: AppBackup) {        let fm = FileManager.default
@@ -1047,10 +1023,6 @@ class DownloadManager: NSObject, ObservableObject {
     }
     
     /// Directory used for .ipa archives, resolved to the bundled default when unset.
-    var backupFolderDisplayName: String {
-        if let root = customRootFolder { return root.lastPathComponent + "/ipa_backups" }
-        return "Downloads/ipa_backups"
-    }
     
     private func restoreFolder(key: String, assign: (URL) -> Void) {
         guard let data = UserDefaults.standard.data(forKey: key) else { return }
@@ -1296,11 +1268,6 @@ class DownloadManager: NSObject, ObservableObject {
             }
         }
         downloadsSizeBytes = total
-    }
-
-    func removeDownloadRecord(_ record: DownloadRecord) {
-        downloadHistory.removeAll { $0.id == record.id }
-        saveDownloadHistory()
     }
 
     func clearDownloadHistory() {
@@ -1622,12 +1589,6 @@ class DownloadManager: NSObject, ObservableObject {
     }
 
     /// True when a downloaded .ipa is older than the release that is being offered.
-    func isLocalIPAStale(_ file: URL, than releaseDate: Date?) -> Bool {
-        guard let releaseDate else { return false }
-        let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
-        return modified < releaseDate.addingTimeInterval(-60)
-    }
-
     /// When the installed build was created: the recorded release date, else the bundle's mtime.
     func installDate(for app: LocalApp) -> Date? {
         var dates: [Date] = []
@@ -1924,10 +1885,6 @@ class DownloadManager: NSObject, ObservableObject {
                 try? fm.removeItem(at: item)
             }
         }
-    }
-
-    func markWaitingForExternalInstall() {
-        isWaitingForExternalInstall = true
     }
 
     /// Called when the app becomes active again: LiveContainer has finished (or rejected) the
