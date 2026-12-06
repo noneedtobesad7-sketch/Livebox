@@ -96,6 +96,7 @@ final class ReleaseDateCache: ObservableObject {
 enum AppsFilter {
     case all
     case source
+    case external
     case bound
     case unbound
 }
@@ -106,10 +107,12 @@ struct InstalledAppsView: View {
     @ObservedObject var viewModel: AppStoreViewModel
     @ObservedObject var github = GitHubSourceCenter.shared
     @ObservedObject private var releaseDates = ReleaseDateCache.shared
+    @ObservedObject private var externalLinks = ExternalLinkStore.shared
 
     @State private var filter: AppsFilter = .all
     @State private var searchText = ""
     @State private var showAllSources = false
+    @State private var showExternalSheet = false
     @State private var bindTarget: LocalApp? = nil
     @State private var pendingInstall: PendingInstall? = nil
     @State private var manualTarget: LocalApp? = nil
@@ -133,13 +136,17 @@ struct InstalledAppsView: View {
         repo.url?.lastPathComponent == "bound_feed.json"
     }
 
+    private func isExternalFeed(_ repo: SavedRepo) -> Bool {
+        repo.url?.lastPathComponent == "external_feed.json"
+    }
+
     /// Bundle IDs that exist in the user's own sources (all repos except the bound feed).
     /// An app counts as "source" whenever the store could install or update it from there.
     private var fileSourceBundleIDs: Set<String> {
         var ids = Set<String>()
         func walk(_ nodes: [SavedRepo]) {
             for node in nodes {
-                if isFeed(node) { continue }
+                if isFeed(node) || isExternalFeed(node) { continue }
                 if let apps = node.cachedApps {
                     for app in apps { ids.insert(app.bundleIdentifier.lowercased()) }
                 }
@@ -153,6 +160,11 @@ struct InstalledAppsView: View {
     private var sourceApps: [LocalApp] {
         let ids = fileSourceBundleIDs
         return downloadManager.installedApps.filter { ids.contains($0.bundleID.lowercased()) }
+    }
+
+    /// Installed apps that have an external link bound (any state; ignored rows are hidden later).
+    private var externalApps: [LocalApp] {
+        downloadManager.installedApps.filter { ExternalLinkStore.shared.binding(for: $0.bundleID) != nil }
     }
 
     private var boundApps: [LocalApp] {
@@ -176,6 +188,7 @@ struct InstalledAppsView: View {
         switch filter {
         case .all: base = downloadManager.installedApps
         case .source: base = sourceApps
+        case .external: base = externalApps
         case .bound: base = boundApps
         case .unbound: base = unboundApps
         }
@@ -241,6 +254,15 @@ struct InstalledAppsView: View {
            VersionText.isNewer(item.version, than: app.version ?? "") {
             return URL(string: item.downloadURL)
         }
+        // Lowest priority: only used when neither GitHub nor a store source has an answer.
+        if let link = ExternalLinkStore.shared.binding(for: app.bundleID), link.state == .active {
+            if let offered = link.version, let installed = app.version,
+               VersionText.isNumeric(offered), VersionText.isNumeric(installed),
+               VersionText.isNewer(offered, than: installed) {
+                return URL(string: link.url)
+            }
+            if link.hasUpdate == true { return URL(string: link.url) }
+        }
         return nil
     }
 
@@ -274,6 +296,11 @@ struct InstalledAppsView: View {
                     } else if filter == .unbound {
                         Button(scanButtonLabel) {
                             Task { await scanSources() }
+                        }
+                        .disabled(isScanning)
+                    } else if filter == .external {
+                        Button(isScanning ? L10n.t("刷新中…", "Refreshing…") : L10n.t("刷新外链", "Refresh links")) {
+                            Task { await refreshExternalLinks(openSheet: true) }
                         }
                         .disabled(isScanning)
                     } else if filter == .source {
@@ -360,8 +387,11 @@ struct InstalledAppsView: View {
             .sheet(item: $bindTarget) { app in
                 SourceConfirmationSheet(bundleIDFilter: app.bundleID)
             }
+            .sheet(isPresented: $showExternalSheet) {
+                ExternalLinksSheet(installedApps: downloadManager.installedApps, viewModel: viewModel)
+            }
             .sheet(item: $manualTarget) { app in
-                ManualSourceSheet(app: app)
+                ManualSourceSheet(app: app, viewModel: viewModel)
             }
             .task {
                 BoundSourceFeed.repair(viewModel: viewModel)
@@ -369,6 +399,7 @@ struct InstalledAppsView: View {
                                      storeApps: viewModel.displayApps,
                                      excludingCandidatesFor: fileSourceBundleIDs)
                 await BoundSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps, force: true)
+                await ExternalSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps)
                 if sortRaw == "releaseDate" {
                     await releaseDates.refreshIfNeeded(downloadManager.installedApps)
                 }
@@ -395,6 +426,7 @@ struct InstalledAppsView: View {
         switch filter {
         case .all: return downloadManager.installedApps
         case .source: return sourceApps
+        case .external: return externalApps
         case .bound: return boundApps
         case .unbound: return unboundApps
         }
@@ -469,6 +501,7 @@ struct InstalledAppsView: View {
     private var segmented: some View {
         HStack(spacing: 8) {
             segmentButton(.source)
+            segmentButton(.external)
             segmentButton(.bound)
             segmentButton(.unbound)
         }
@@ -481,6 +514,7 @@ struct InstalledAppsView: View {
         let label: String
         switch target {
         case .source: label = L10n.t("源文件", "Sources")
+        case .external: label = L10n.t("外链", "External")
         case .bound: label = L10n.t("已绑定", "Bound")
         case .unbound: label = L10n.t("未绑定", "Unbound")
         case .all: label = ""
@@ -606,15 +640,25 @@ struct InstalledAppsView: View {
         }
     }
 
+    private var emptyStateText: String {
+        switch filter {
+        case .unbound:
+            return L10n.t("未绑定的应用还没有更新源，点「检查来源」扫描。",
+                          "No update source yet. Tap Check Sources to scan.")
+        case .external:
+            return L10n.t("还没有绑定外链。在「未绑定」里点「未知」→「手动绑定」添加直链。",
+                          "No external links yet. Add one from Unbound → Unknown → Manual binding.")
+        default:
+            return L10n.t("解压到应用目录的 App 会显示在这里。",
+                          "Apps installed into the applications folder show up here.")
+        }
+    }
+
     private var emptyState: some View {
         ContentUnavailableView {
             Text(L10n.t("没有应用", "No Apps"))
         } description: {
-            Text(filter == .unbound
-                 ? L10n.t("未绑定的应用还没有更新源，点「检查来源」扫描。",
-                          "No update source yet. Tap Check Sources to scan.")
-                 : L10n.t("解压到应用目录的 App 会显示在这里。",
-                          "Apps installed into the applications folder show up here."))
+            Text(emptyStateText)
         }
         .padding(.top, 40)
     }
@@ -659,6 +703,23 @@ struct InstalledAppsView: View {
         return missingSourceApps.isEmpty ? .updateAll : .downloadAll
     }
 
+    private var pendingExternalApps: [LocalApp] {
+        externalApps.filter { updateURL(for: $0) != nil }
+    }
+
+    private var missingExternalApps: [LocalApp] {
+        pendingExternalApps.filter { app in
+            guard let url = updateURL(for: app) else { return false }
+            return downloadManager.getLocalFile(for: url) == nil
+                && downloadManager.downloadStates[url] == nil
+        }
+    }
+
+    private var externalAction: BoundAction {
+        if pendingExternalApps.isEmpty { return .none }
+        return missingExternalApps.isEmpty ? .updateAll : .downloadAll
+    }
+
     /// Unbound apps that already have a GitHub candidate, i.e. rows whose button reads "Bind".
     private var unboundWithCandidate: [LocalApp] {
         unboundApps.filter { github.candidate(for: $0.bundleID) != nil }
@@ -669,6 +730,7 @@ struct InstalledAppsView: View {
         switch filter {
         case .bound: return boundAction == .none
         case .source: return sourceAction == .none
+        case .external: return externalAction == .none
         case .unbound: return unboundWithCandidate.isEmpty
         case .all: return false
         }
@@ -688,9 +750,18 @@ struct InstalledAppsView: View {
             case .none:
                 return L10n.t("未发现更新", "No Updates")
             case .downloadAll:
-                return L10n.t("全部下载", "Download All")
-            case .updateAll:
                 return L10n.t("全部更新", "Update All")
+            case .updateAll:
+                return L10n.t("全部安装", "Install All")
+            }
+        case .external:
+            switch externalAction {
+            case .none:
+                return L10n.t("未发现更新", "No Updates")
+            case .downloadAll:
+                return L10n.t("全部更新", "Update All")
+            case .updateAll:
+                return L10n.t("全部安装", "Install All")
             }
         case .all:
             return ""
@@ -699,9 +770,9 @@ struct InstalledAppsView: View {
             case .none:
                 return L10n.t("未发现更新", "No Updates")
             case .downloadAll:
-                return L10n.t("全部下载", "Download All")
-            case .updateAll:
                 return L10n.t("全部更新", "Update All")
+            case .updateAll:
+                return L10n.t("全部安装", "Install All")
             }
         }
     }
@@ -719,6 +790,12 @@ struct InstalledAppsView: View {
             case .none: break
             case .downloadAll: downloadAll(sourceApps)
             case .updateAll: startBatchUpdate(sourceApps)
+            }
+        case .external:
+            switch externalAction {
+            case .none: break
+            case .downloadAll: downloadAll(externalApps)
+            case .updateAll: startBatchUpdate(externalApps)
             }
         case .unbound:
             // The scan lives in the toolbar; this button only opens the confirmed-candidate list.
@@ -787,6 +864,7 @@ struct InstalledAppsView: View {
             let before = downloadManager.installDate(for: app)
             let handedOff = await downloadManager.handOffToLiveContainer(file, app: app)
             if handedOff {
+                ExternalLinkStore.shared.clearUpdate(bundleID: app.bundleID)
                 let publishedAt = github.updates[app.bundleID]?.publishedAt ?? Date()
                 downloadManager.watchInstalledVersion(for: app.bundleID, from: app.version) {
                     downloadManager.confirmInstallIfChanged(bundleID: app.bundleID,
@@ -835,6 +913,7 @@ struct InstalledAppsView: View {
                 batchQueue = []
                 return
             }
+            ExternalLinkStore.shared.clearUpdate(bundleID: app.bundleID)
             batchDone += 1
             NotificationManager.shared.show(
                 title: L10n.t("全部安装", "Install All"),
@@ -881,6 +960,10 @@ struct InstalledAppsView: View {
                              storeApps: viewModel.displayApps,
                              excludingCandidatesFor: fileSourceBundleIDs)
         await BoundSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps, force: true)
+        if UserDefaults.standard.object(forKey: "kUpdateCheckIncludesExternalLinks") as? Bool ?? true {
+            await ExternalLinkChecker.refreshAll(installedApps: downloadManager.installedApps)
+            await ExternalSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps)
+        }
         didCheckUpdates = true
 
         let checked = boundApps.count
@@ -911,6 +994,39 @@ struct InstalledAppsView: View {
 
     private func connectedUpdatesCount() -> Int {
         boundApps.filter { github.update(for: $0.bundleID) != nil }.count
+    }
+
+    private func refreshExternalLinks(openSheet: Bool) async {
+        isScanning = true
+        defer { isScanning = false }
+        let summary = await ExternalLinkChecker.refreshAll(installedApps: downloadManager.installedApps)
+        await ExternalSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps)
+        didCheckUpdates = true
+        if openSheet { showExternalSheet = true }
+
+        if summary.checked == 0 {
+            NotificationManager.shared.show(
+                title: L10n.t("刷新外链", "Refresh links"),
+                message: L10n.t("还没有外链", "No external links yet"),
+                type: .info)
+        } else if summary.failed == summary.checked {
+            NotificationManager.shared.show(
+                title: L10n.t("刷新外链", "Refresh links"),
+                message: L10n.t("刷新外链失败：链接无法访问", "Refresh failed: the links are unreachable"),
+                type: .error)
+        } else if summary.updates > 0 {
+            NotificationManager.shared.show(
+                title: L10n.t("刷新外链", "Refresh links"),
+                message: L10n.t("已检查 \(summary.checked) 条外链 · \(summary.updates) 个有更新",
+                                "Checked \(summary.checked) link(s) · \(summary.updates) with updates"),
+                type: .success)
+        } else {
+            NotificationManager.shared.show(
+                title: L10n.t("刷新外链", "Refresh links"),
+                message: L10n.t("已检查 \(summary.checked) 条外链 · 全部已是最新",
+                                "Checked \(summary.checked) link(s) · everything is up to date"),
+                type: .info)
+        }
     }
 
     private var scanButtonLabel: String {

@@ -45,6 +45,12 @@ enum SourceIconResolver {
 
     // MARK: - Repository images
 
+    /// Icon for a feed entry that has no GitHub repository: copy the installed app's icon so the
+    /// feed keeps working after the app is deleted.
+    static func cachedIconURLString(for app: LocalApp) -> String? {
+        localIcon(app: app, bundleID: app.bundleID)?.absoluteString
+    }
+
     private static func repoIconURL(_ ref: GitHubSourceRef) async -> String? {
         let base = "https://raw.githubusercontent.com/\(ref.owner)/\(ref.repo)/HEAD/"
         for path in ["icon", "assets/icon", "screenshots/icon"] {

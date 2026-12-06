@@ -263,6 +263,10 @@ struct ContentView: View {
            SourceRefresh.shouldRefresh(interval: TimeInterval(storeRefreshSeconds)) {
             SourceRefresh.markFetched()
             await viewModel.fetchAllRepos()
+            if UserDefaults.standard.object(forKey: "kRefreshIncludesExternalLinks") as? Bool ?? true {
+                await ExternalLinkChecker.refreshAll(installedApps: downloadManager.installedApps)
+                await ExternalSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps)
+            }
         }
 
         // GitHub release checks: their own switch and interval (应用更新 › 自动检查更新).
@@ -341,22 +345,30 @@ struct StoreView: View {
     @ObservedObject var viewModel: AppStoreViewModel
     @EnvironmentObject var downloadManager: DownloadManager
     @State private var showBindingsOnly = false
+    @State private var showExternalOnly = false
 
     private func isFeed(_ repo: SavedRepo) -> Bool {
         repo.url?.lastPathComponent == "bound_feed.json"
+            || repo.url?.lastPathComponent == "external_feed.json"
     }
 
     private var fileSourceRepos: [SavedRepo] {
         viewModel.getEnabledLeafRepos().filter { !isFeed($0) }
     }
 
-    /// Source picker shows the user's own sources; the bound feed is its own button.
+    /// Source picker shows the user's own sources; the two local feeds are their own buttons.
     private var shownApps: [AppItem] {
         let feedName = BoundSourceFeed.displayName
+        let externalName = ExternalSourceFeed.displayName
         if showBindingsOnly {
             return viewModel.filteredApps.filter { $0.sourceRepoName == feedName }
         }
-        return viewModel.filteredApps.filter { $0.sourceRepoName != feedName }
+        if showExternalOnly {
+            return viewModel.filteredApps.filter { $0.sourceRepoName == externalName }
+        }
+        return viewModel.filteredApps.filter {
+            $0.sourceRepoName != feedName && $0.sourceRepoName != externalName
+        }
     }
 
     var body: some View {
@@ -372,12 +384,28 @@ struct StoreView: View {
                         }
                         .pickerStyle(.menu)
                         .labelsHidden()
-                        .disabled(showBindingsOnly)
+                        .disabled(showBindingsOnly || showExternalOnly)
 
                         Spacer(minLength: 4)
 
                         Button {
+                            showExternalOnly.toggle()
+                            if showExternalOnly { showBindingsOnly = false }
+                        } label: {
+                            Text(L10n.t("外链", "External"))
+                                .font(.subheadline.weight(showExternalOnly ? .semibold : .regular))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(showExternalOnly
+                                            ? Color.accentColor.opacity(0.18)
+                                            : Color(uiColor: .secondarySystemBackground))
+                                .foregroundColor(showExternalOnly ? Color.accentColor : Color.primary)
+                                .clipShape(Capsule())
+                        }
+
+                        Button {
                             showBindingsOnly.toggle()
+                            if showBindingsOnly { showExternalOnly = false }
                         } label: {
                             Text(L10n.t("我的绑定", "My bindings"))
                                 .font(.subheadline.weight(showBindingsOnly ? .semibold : .regular))
@@ -416,6 +444,8 @@ struct StoreView: View {
                 await BoundSourceFeed.sync(viewModel: viewModel,
                                            installedApps: downloadManager.installedApps,
                                            force: true)
+                await ExternalLinkChecker.refreshAll(installedApps: downloadManager.installedApps)
+                await ExternalSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps)
                 SourceRefresh.markFetched()
             }
         }
@@ -649,7 +679,7 @@ struct InstalledAppItem: View {
             Text("This app has not been configured yet. Please open LiveContainer, then find and run this app once to generate the configuration.")
         }
         .sheet(isPresented: $showManualSheet) {
-            ManualSourceSheet(app: app)
+            ManualSourceSheet(app: app, viewModel: viewModel)
         }
     }
 }
@@ -1170,6 +1200,8 @@ struct FileRow: View {
 struct SettingsView: View {
     @AppStorage("kSourceRefreshDays") private var sourceRefreshDays: Int = 1
     @AppStorage("kBoundFeedRefreshDays") private var boundFeedRefreshDays: Int = 1
+    @AppStorage("kRefreshIncludesExternalLinks") private var refreshIncludesExternalLinks = true
+    @AppStorage("kUpdateCheckIncludesExternalLinks") private var updateCheckIncludesExternalLinks = true
     @AppStorage("kUpdateCheckSeconds") private var updateCheckSeconds = 28800
     @AppStorage("kUpdateCheckSeconds2") private var updateCheckSeconds2 = 28800
     @AppStorage("kSkipRefreshWithoutToken") private var skipRefreshWithoutToken = true
@@ -1411,6 +1443,10 @@ struct SettingsView: View {
             Text(L10n.t("没有 GitHub Token 时，自动刷新容易触发限流（每小时 60 次）。",
                         "Without a GitHub token, automatic refresh hits the 60 requests/hour limit."))
                 .font(.caption).foregroundColor(.secondary)
+            Toggle(L10n.t("刷新包含外链", "Include external links when refreshing"), isOn: $refreshIncludesExternalLinks)
+            Text(L10n.t("商店自动刷新时，顺带把所有启用中的外链检查一遍。",
+                        "During an automatic store refresh, also check every active external link."))
+                .font(.caption).foregroundColor(.secondary)
             Toggle(L10n.t("同一 App 多来源时分开显示", "List the same app from different sources separately"),
                    isOn: $viewModel.strictGrouping)
             if viewModel.strictGrouping {
@@ -1438,6 +1474,10 @@ struct SettingsView: View {
                    isOn: $includePrereleases)
             Text(L10n.t("关闭后，只有预发行版的 App 不会出现在商店「我的绑定」里，也不会提示更新。",
                         "When off, apps that only have pre-releases disappear from the bound source and get no updates."))
+                .font(.caption).foregroundColor(.secondary)
+            Toggle(L10n.t("检查更新包含外链", "Include external links in update checks"), isOn: $updateCheckIncludesExternalLinks)
+            Text(L10n.t("自动检查更新时，顺带检查外链；手动「刷新外链」不受此开关限制。",
+                        "Automatic update checks also check external links; the manual Refresh links always checks all."))
                 .font(.caption).foregroundColor(.secondary)
 
             Toggle(L10n.t("保留最新下载 ipa", "Keep the newest downloaded .ipa"),
@@ -1822,6 +1862,8 @@ private struct SourceGroupHeader: View {
 struct RepoManagementView: View {
     @Environment(\.editMode) private var editMode
     @ObservedObject var viewModel: AppStoreViewModel; let parentID: String?
+    @ObservedObject private var externalLinks = ExternalLinkStore.shared
+    @EnvironmentObject private var dm: DownloadManager
     @State private var showAdd = false; @State private var showCopyAlert = false; @State private var pendingCopyRepo: SavedRepo? = nil; @State private var copyMode: CopyMode = .json
     @State private var showRenameAlert = false; @State private var renameText = ""; @State private var pendingRenameRepo: SavedRepo? = nil; @State private var showMoveSheet = false; @State private var pendingMoveRepo: SavedRepo? = nil
     enum CopyMode { case json, url }
@@ -1831,7 +1873,12 @@ struct RepoManagementView: View {
     private func isBoundFeed(_ repo: SavedRepo) -> Bool {
         repo.url?.lastPathComponent == "bound_feed.json"
     }
-    private var fileSourceRepos: [SavedRepo] { displayedRepos.filter { !isBoundFeed($0) } }
+    private func isExternalFeed(_ repo: SavedRepo) -> Bool {
+        repo.url?.lastPathComponent == "external_feed.json"
+    }
+    private var fileSourceRepos: [SavedRepo] {
+        displayedRepos.filter { !isBoundFeed($0) && !isExternalFeed($0) }
+    }
     private var boundRepos: [SavedRepo] { displayedRepos.filter { isBoundFeed($0) } }
 
     @ViewBuilder
@@ -1931,13 +1978,41 @@ struct RepoManagementView: View {
                     )
                 }
                 Section {
-                    Text(L10n.t("还没有外链", "No external links yet"))
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
+                    if externalLinks.activeLinks.isEmpty {
+                        Text(L10n.t("还没有外链", "No external links yet"))
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                    } else {
+                        ForEach(externalLinks.activeLinks) { link in
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(link.appName)
+                                    Text(link.url)
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                                if let version = link.version {
+                                    Text("v\(version)")
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                }
+                            }
+                            .contextMenu {
+                                Button(role: .destructive) {
+                                    externalLinks.remove(bundleID: link.bundleID)
+                                    Task { await ExternalSourceFeed.sync(viewModel: viewModel, installedApps: dm.installedApps) }
+                                } label: {
+                                    Label(L10n.t("解绑", "Unbind"), systemImage: "trash")
+                                }
+                            }
+                        }
+                    }
                 } header: {
                     SourceGroupHeader(
                         title: L10n.t("我的外链", "My external links"),
-                        summary: L10n.t("0 个应用", "0 apps"),
+                        summary: L10n.t("\(externalLinks.count) 个应用", "\(externalLinks.count) apps"),
                         path: externalFeedPath
                     )
                 }
@@ -2259,6 +2334,8 @@ struct SourceCandidateRow: View {
 
 struct ManualSourceSheet: View {
     let app: LocalApp
+    @ObservedObject var viewModel: AppStoreViewModel
+    @EnvironmentObject private var downloadManager: DownloadManager
 
     /// Release date shown next to the preview (local time).
     static let previewDate: DateFormatter = {
@@ -2273,6 +2350,18 @@ struct ManualSourceSheet: View {
     @State private var isPreviewing = false
     @State private var previewError: String = ""
     @State private var lastSlug: String = ""
+    @State private var externalURL: String = ""
+    @State private var externalHead: ExternalLinkChecker.HeadInfo? = nil
+    @State private var externalChecking = false
+    @State private var externalError = ""
+
+    private var externalURLCandidate: URL? {
+        let trimmed = externalURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              url.path.lowercased().hasSuffix(".ipa") else { return nil }
+        return url
+    }
     
     private var parsedRef: GitHubSourceRef? {
         GitHubLink.parseLoose(link)
@@ -2331,13 +2420,59 @@ struct ManualSourceSheet: View {
                     }
                 }
                 
+                Section(L10n.t("外部 ipa 直链", "External .ipa URL")) {
+                    TextField("https://example.com/app.ipa", text: $externalURL)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .keyboardType(.URL)
+                    if externalChecking {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                            Text(L10n.t("检查链接…", "Checking the link…"))
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    } else if !externalError.isEmpty {
+                        Text(externalError)
+                            .font(.caption)
+                            .foregroundColor(.orange)
+                    } else if let head = externalHead {
+                        if let size = head.size {
+                            Text(L10n.t("文件大小：\(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))",
+                                        "Size: \(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))"))
+                                .font(.caption)
+                        }
+                        Text(L10n.t("最后修改：\(head.lastModified ?? "-")", "Last-Modified: \(head.lastModified ?? "-")"))
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                        Text(L10n.t("可解析版本：\(ExternalLinkChecker.version(from: externalURL) ?? L10n.t("未知", "unknown"))",
+                                    "Version in file name: \(ExternalLinkChecker.version(from: externalURL) ?? "-")"))
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    Button(L10n.t("绑定外链", "Bind external link")) {
+                        bindExternal()
+                    }
+                    .disabled(externalURLCandidate == nil || externalChecking)
+                    Text(L10n.t("直链只能检测同一个 URL 上的文件是否变化。如果作者换文件名发版，这里发现不了。需要版本发现请尝试更换直链，或者自行下载。",
+                                "A direct link can only detect changes to the same URL. If the author ships under a new file name, this cannot see it. Try another link or download it yourself."))
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                    if center.confirmedSlug(for: app.bundleID) != nil {
+                        Text(L10n.t("这个 App 已用 GitHub 绑定，外链只在 GitHub 检查失败时作为兜底。",
+                                    "This app is already bound to GitHub; the external link is only a fallback."))
+                            .font(.caption2)
+                            .foregroundColor(.orange)
+                    }
+                }
+
                 Section {
                     Text("Updates for \(app.name) will only be checked against this GitHub repository, and you won't be asked again.")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
             }
-            .navigationTitle("Bind Update Source")
+            .navigationTitle(L10n.t("手动绑定", "Manual binding"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -2361,9 +2496,49 @@ struct ManualSourceSheet: View {
                     Task { await refreshPreview() }
                 }
             }
+            .onChange(of: externalURL) { _ in
+                externalHead = nil
+                externalError = ""
+                Task {
+                    try? await Task.sleep(nanoseconds: 600_000_000)
+                    if Task.isCancelled { return }
+                    await refreshExternalHead()
+                }
+            }
         }
     }
     
+    private func refreshExternalHead() async {
+        guard let url = externalURLCandidate else {
+            externalHead = nil
+            externalError = ""
+            return
+        }
+        externalChecking = true
+        defer { externalChecking = false }
+        let info = await ExternalLinkChecker.head(url.absoluteString)
+        guard !Task.isCancelled else { return }
+        if info.ok {
+            externalHead = info
+            externalError = ""
+        } else {
+            externalHead = nil
+            externalError = L10n.t("链接无法访问（HTTP \(info.status)）", "The link is unreachable (HTTP \(info.status))")
+        }
+    }
+
+    private func bindExternal() {
+        guard let url = externalURLCandidate else { return }
+        ExternalLinkStore.shared.bind(bundleID: app.bundleID,
+                                      appName: app.name,
+                                      url: url.absoluteString,
+                                      version: ExternalLinkChecker.version(from: url.absoluteString))
+        Task {
+            await ExternalSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps)
+            dismiss()
+        }
+    }
+
     func refreshPreview() async {
         guard let ref = parsedRef else {
             preview = nil

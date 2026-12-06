@@ -19,6 +19,8 @@ struct ExternalLink: Codable, Identifiable, Hashable {
     var updatedAt: Date
     var lastCheckedAt: Date?
     var state: State
+    /// Set by the last HEAD check; optional so links written by earlier builds still decode.
+    var hasUpdate: Bool? = nil
 
     var id: String { bundleID }
 }
@@ -45,7 +47,7 @@ final class ExternalLinkStore: ObservableObject {
     @Published private(set) var links: [String: ExternalLink] = [:]
 
     private let storageURL: URL
-    /// Where the external-link feed will be written once the feature is enabled.
+    /// Where the external-link feed is written.
     let feedURL: URL
 
     private init() {
@@ -70,10 +72,61 @@ final class ExternalLinkStore: ObservableObject {
         save()
     }
 
+    @discardableResult
+    func bind(bundleID: String, appName: String, url: String, version: String?) -> ExternalLink {
+        let link = ExternalLink(
+            bundleID: bundleID,
+            appName: appName.isEmpty ? bundleID : appName,
+            url: url,
+            version: version,
+            etag: nil,
+            lastModified: nil,
+            size: nil,
+            updatedAt: Date(),
+            lastCheckedAt: nil,
+            state: .active,
+            hasUpdate: nil
+        )
+        links[bundleID] = link
+        save()
+        let versionText = version.map { " (v\($0))" } ?? ""
+        Logger.shared.log("ExternalLink: bind \(bundleID) → \(host(of: url))\(versionText)")
+        return link
+    }
+
     func remove(bundleID: String) {
         guard links.removeValue(forKey: bundleID) != nil else { return }
         save()
         Logger.shared.log("ExternalLink: unbind \(bundleID)")
+    }
+
+    func applyHead(bundleID: String, etag: String?, lastModified: String?, size: Int64?, hasUpdate: Bool) {
+        guard var link = links[bundleID] else { return }
+        link.etag = etag
+        link.lastModified = lastModified
+        link.size = size
+        link.lastCheckedAt = Date()
+        link.hasUpdate = hasUpdate
+        links[bundleID] = link
+        save()
+    }
+
+    func markChecked(bundleID: String) {
+        guard var link = links[bundleID] else { return }
+        link.lastCheckedAt = Date()
+        links[bundleID] = link
+        save()
+    }
+
+    func clearUpdate(bundleID: String) {
+        guard var link = links[bundleID] else { return }
+        link.hasUpdate = false
+        links[bundleID] = link
+        save()
+    }
+
+    func host(of urlString: String) -> String {
+        URL(string: urlString)?.host ?? "?"
     }
 
     // MARK: - Transfer
@@ -122,7 +175,8 @@ final class ExternalLinkStore: ObservableObject {
                 size: nil,
                 updatedAt: Date(),
                 lastCheckedAt: nil,
-                state: ExternalLink.State(rawValue: entry.state ?? "") ?? .active
+                state: ExternalLink.State(rawValue: entry.state ?? "") ?? .active,
+                hasUpdate: nil
             )
         }
         if summary.added + summary.replaced > 0 {
