@@ -614,7 +614,6 @@ struct DirectDownloadView: View {
     @State private var installBlocked = false
     @State private var installProblem: String? = nil
     @State private var fileScope: FileScope = .downloads
-    @State private var showAllFiles = false
 
     private func stagedShareCopy(_ file: URL) -> URL {
         let fm = FileManager.default
@@ -740,9 +739,6 @@ struct DirectDownloadView: View {
         }
     }
 
-    private var visibleFiles: [URL] {
-        showAllFiles ? activeFiles : Array(activeFiles.prefix(3))
-    }
     var body: some View {
         NavigationStack {
             List {
@@ -796,7 +792,9 @@ struct DirectDownloadView: View {
                     .pickerStyle(.segmented)
                     .labelsHidden()
 
-                    ForEach(visibleFiles, id: \.self) { file in
+                    ScrollView(.vertical, showsIndicators: true) {
+                        LazyVStack(spacing: 0) {
+                            ForEach(activeFiles, id: \.self) { file in
                         FileRow(localURL: file, onRename: {
                             renamingFile = file
                             newFileName = file.lastPathComponent
@@ -820,14 +818,12 @@ struct DirectDownloadView: View {
                             }
                         })
                     }
-                    .onDelete { idx in idx.forEach { downloadManager.deleteFile(visibleFiles[$0]) } }
-
-                    if activeFiles.count > 3 {
-                        Button(showAllFiles ? L10n.t("只看最新 3 项", "Show newest 3 only")
-                                            : L10n.t("显示全部（\(activeFiles.count)）", "Show all (\(activeFiles.count))")) {
-                            showAllFiles.toggle()
+                            .onDelete { idx in idx.forEach { downloadManager.deleteFile(activeFiles[$0]) } }
                         }
                     }
+                    .frame(height: 168)
+                    .scrollDisabled(activeFiles.count <= 3)
+
                     if !activeFiles.isEmpty {
                         Button(role: .destructive) {
                             switch fileScope {
