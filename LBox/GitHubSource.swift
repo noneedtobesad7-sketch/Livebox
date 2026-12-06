@@ -301,6 +301,14 @@ struct GitHubTokenInfo {
     let used: Int?
 }
 
+/// Search failures must be distinguishable: "no results" and "rate limited" lead to very
+/// different messages, and the anonymous limit is as low as 10 searches per minute.
+enum GitHubSearchOutcome {
+    case found([GitHubSourceRef])
+    case rateLimited
+    case failed(String)
+}
+
 enum GitHubAPI {
     static func fetchReleases(_ ref: GitHubSourceRef, token: String?) async throws -> [GitHubRelease] {
         guard let url = ref.releasesURL else { throw URLError(.badURL) }
@@ -328,13 +336,15 @@ enum GitHubAPI {
         return releases
     }
 
-    static func searchRepositories(_ query: String, token: String?) async -> [GitHubSourceRef] {
-        guard var comps = URLComponents(string: "https://api.github.com/search/repositories") else { return [] }
+    static func searchRepositories(_ query: String, token: String?) async -> GitHubSearchOutcome {
+        guard var comps = URLComponents(string: "https://api.github.com/search/repositories") else {
+            return .failed("bad url")
+        }
         comps.queryItems = [
             URLQueryItem(name: "q", value: query),
-            URLQueryItem(name: "per_page", value: "5")
+            URLQueryItem(name: "per_page", value: "8")
         ]
-        guard let url = comps.url else { return [] }
+        guard let url = comps.url else { return .failed("bad url") }
 
         var request = URLRequest(url: url)
         request.timeoutInterval = 30
@@ -346,9 +356,13 @@ enum GitHubAPI {
 
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse, http.statusCode < 400 else { return [] }
+            guard let http = response as? HTTPURLResponse else { return .failed("no response") }
+            if http.statusCode == 403 || http.statusCode == 429 { return .rateLimited }
+            guard http.statusCode < 400 else { return .failed("HTTP \(http.statusCode)") }
             guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let items = json["items"] as? [[String: Any]] else { return [] }
+                  let items = json["items"] as? [[String: Any]] else {
+                return .failed("bad payload")
+            }
 
             var refs: [GitHubSourceRef] = []
             for item in items {
@@ -359,9 +373,9 @@ enum GitHubAPI {
                     refs.append(ref)
                 }
             }
-            return refs
+            return .found(refs)
         } catch {
-            return []
+            return .failed(error.localizedDescription)
         }
     }
 
@@ -477,6 +491,32 @@ final class GitHubProvenanceStore: ObservableObject {
 
 // MARK: - Update center
 
+/// Why a source scan could not propose anything for an app.
+enum SourceScanFailure: String, Sendable {
+    case rateLimited
+    case noRepo
+    case noRelease
+    case noIPA
+    case cooldown
+    case network
+}
+
+struct SourceScanProgress: Equatable {
+    let done: Int
+    let total: Int
+}
+
+private enum DiscoveryOutcome {
+    case found(GitHubSourceRef)
+    case failure(SourceScanFailure)
+}
+
+private struct CachedDiscovery: Codable {
+    let owner: String
+    let repo: String
+    let date: Date
+}
+
 @MainActor
 final class GitHubSourceCenter: ObservableObject {
     static let shared = GitHubSourceCenter()
@@ -495,16 +535,26 @@ final class GitHubSourceCenter: ObservableObject {
     @Published private(set) var isRefreshing: Bool = false
     @Published private(set) var statusText: String = ""
 
+    /// Progress of a 检查来源 scan: done / total apps that need a search.
+    @Published private(set) var scanProgress: SourceScanProgress? = nil
+    /// Per-app reason when the scan could not propose a source.
+    @Published private(set) var scanFailures: [String: SourceScanFailure] = [:]
+
     private var releaseCache: [String: (date: Date, releases: [GitHubRelease])] = [:]
     private var discoveryDates: [String: Date] = [:]
+    private var discoveryCache: [String: CachedDiscovery] = [:]
+    private var searchTimestamps: [Date] = []
     private var lastInstalledApps: [LocalApp] = []
     private var lastStoreApps: [AppItem] = []
+
+    private let discoveryCacheKey = "kSourceDiscoveryCacheV1"
+    private let discoveryCacheLifetime: TimeInterval = 7 * 24 * 3600
 
     /// Set when GitHub answers 403/rate-limited; checks pause until it expires.
     private var rateLimitedUntil: Date?
 
     private let cacheLifetime: TimeInterval = 600
-    private let discoveryCooldown: TimeInterval = 3600
+    private let discoveryCooldown: TimeInterval = 600
 
     private var token: String {
         (UserDefaults.standard.string(forKey: "kGitHubToken") ?? "")
@@ -513,6 +563,63 @@ final class GitHubSourceCenter: ObservableObject {
 
     private var includePrereleases: Bool {
         UserDefaults.standard.object(forKey: "kIncludePrereleaseUpdates") as? Bool ?? true
+    }
+
+    private init() {
+        loadDiscoveryCache()
+    }
+
+    /// A manual 检查来源 ignores the per-name cooldown.
+    func clearDiscoveryCooldown() {
+        discoveryDates.removeAll()
+        scanFailures = [:]
+    }
+
+    private func loadDiscoveryCache() {
+        guard let data = UserDefaults.standard.data(forKey: discoveryCacheKey),
+              let decoded = try? JSONDecoder().decode([String: CachedDiscovery].self, from: data) else { return }
+        discoveryCache = decoded
+    }
+
+    private func saveDiscoveryCache() {
+        if let data = try? JSONEncoder().encode(discoveryCache) {
+            UserDefaults.standard.set(data, forKey: discoveryCacheKey)
+        }
+    }
+
+    private func cachedRef(for name: String) -> GitHubSourceRef? {
+        guard let entry = discoveryCache[name],
+              Date().timeIntervalSince(entry.date) < discoveryCacheLifetime else { return nil }
+        return GitHubSourceRef(owner: entry.owner, repo: entry.repo)
+    }
+
+    private func rememberDiscovery(_ name: String, ref: GitHubSourceRef) {
+        discoveryCache[name] = CachedDiscovery(owner: ref.owner, repo: ref.repo, date: Date())
+        saveDiscoveryCache()
+    }
+
+    /// At most 8 searches per minute without a token, 30 with one; callers wait instead of failing.
+    private func waitForSearchSlot() async {
+        let perMinute = token.isEmpty ? 8 : 30
+        let gap = 60.0 / Double(perMinute)
+        while true {
+            let now = Date()
+            searchTimestamps.removeAll { now.timeIntervalSince($0) > 60 }
+            if searchTimestamps.count >= perMinute {
+                let wait = 60 - now.timeIntervalSince(searchTimestamps[0]) + 0.1
+                if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
+                continue
+            }
+            if let last = searchTimestamps.last {
+                let delta = now.timeIntervalSince(last)
+                if delta < gap {
+                    try? await Task.sleep(nanoseconds: UInt64((gap - delta) * 1_000_000_000))
+                    continue
+                }
+            }
+            searchTimestamps.append(Date())
+            return
+        }
     }
 
     func update(for bundleID: String) -> GitHubUpdateInfo? {
@@ -535,13 +642,23 @@ final class GitHubSourceCenter: ObservableObject {
     // MARK: Refresh
 
     func refresh(installedApps: [LocalApp], storeApps: [AppItem],
-                 excludingCandidatesFor excluded: Set<String> = []) async {
+                 excludingCandidatesFor excluded: Set<String> = [],
+                 discovering: Bool = false) async {
         guard !isRefreshing, !installedApps.isEmpty else { return }
         isRefreshing = true
         defer { isRefreshing = false }
 
         lastInstalledApps = installedApps
         lastStoreApps = storeApps
+
+        if discovering {
+            let pendingCount = installedApps.filter { app in
+                GitHubProvenanceStore.shared.binding(for: app.bundleID) == nil
+            }.count
+            scanFailures = [:]
+            scanProgress = SourceScanProgress(done: 0, total: pendingCount)
+        }
+        defer { if discovering { scanProgress = nil } }
 
         // Fallback provenance: the store entry LBox already matched by bundle ID.
         var hintURLs: [String: String] = [:]
@@ -576,10 +693,17 @@ final class GitHubSourceCenter: ObservableObject {
                 GitHubProvenanceStore.shared.setRef(parsed, state: .pending, confidence: .store, for: bundleID)
                 binding = GitHubProvenanceStore.shared.binding(for: bundleID)
             }
-            if binding == nil {
-                if let found = await discoverSource(for: app) {
-                    GitHubProvenanceStore.shared.setRef(found, state: .pending, confidence: .search, for: bundleID)
+            if binding == nil, discovering {
+                let outcome = await discoverSource(for: app, ignoringCooldown: true)
+                if let progress = scanProgress {
+                    scanProgress = SourceScanProgress(done: progress.done + 1, total: progress.total)
+                }
+                switch outcome {
+                case .found(let ref):
+                    GitHubProvenanceStore.shared.setRef(ref, state: .pending, confidence: .search, for: bundleID)
                     binding = GitHubProvenanceStore.shared.binding(for: bundleID)
+                case .failure(let reason):
+                    scanFailures[bundleID] = reason
                 }
             }
 
@@ -843,30 +967,68 @@ final class GitHubSourceCenter: ObservableObject {
         }
     }
 
-    /// Best-effort reverse lookup for apps whose source is unknown.
-    /// Requires strong evidence: a release asset that actually contains the app name.
-    private func discoverSource(for app: LocalApp) async -> GitHubSourceRef? {
+    /// Best-effort reverse lookup for apps whose source is unknown. Queries are tried one at a
+    /// time ("in:name" first), throttled, and a success is cached for a week. Failures carry a
+    /// reason so the scan banner can explain what happened instead of a generic "not found".
+    private func discoverSource(for app: LocalApp, ignoringCooldown: Bool) async -> DiscoveryOutcome {
         let name = app.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard name.count >= 2 else { return nil }
+        guard name.count >= 2 else { return .failure(.noRepo) }
+        let key = name.lowercased()
 
-        if let last = discoveryDates[name], Date().timeIntervalSince(last) < discoveryCooldown {
-            return nil
+        if let cached = cachedRef(for: key) { return .found(cached) }
+        if !ignoringCooldown, let last = discoveryDates[key],
+           Date().timeIntervalSince(last) < discoveryCooldown {
+            return .failure(.cooldown)
         }
-        discoveryDates[name] = Date()
+        discoveryDates[key] = Date()
 
-        let found = await GitHubAPI.searchRepositories("\(name) ipa", token: token)
         let needle = name.lowercased().replacingOccurrences(of: " ", with: "")
+        let queries = ["\(name) in:name", "\(name) ipa"]
+        var sawRepo = false
+        var sawRelease = false
+        var fallback: GitHubSourceRef?
 
-        for ref in found.prefix(3) {
-            let list = await releases(for: ref)
-            for release in list where !release.draft {
-                guard let asset = release.ipaAsset(matching: name) else { continue }
-                let assetName = asset.name.lowercased().replacingOccurrences(of: " ", with: "")
-                if assetName.contains(needle) {
-                    return ref
+        for query in queries {
+            await waitForSearchSlot()
+            switch await GitHubAPI.searchRepositories(query, token: token) {
+            case .found(let refs):
+                if refs.isEmpty { continue }
+                sawRepo = true
+                for ref in refs.prefix(8) {
+                    let list = await releases(for: ref)
+                    if list.isEmpty { continue }
+                    sawRelease = true
+                    for release in list where !release.draft {
+                        let ipas = release.assets.filter { $0.name.lowercased().hasSuffix(".ipa") }
+                        if ipas.isEmpty { continue }
+                        if let asset = ipas.first(where: {
+                            $0.name.lowercased().replacingOccurrences(of: " ", with: "").contains(needle)
+                        }) {
+                            Logger.shared.log("Source: \(name) matched \(ref.slug) by asset \(asset.name)")
+                            rememberDiscovery(key, ref: ref)
+                            return .found(ref)
+                        }
+                        // Level 2/3: the release has ipa(s) but none named after the app.
+                        if fallback == nil { fallback = ref }
+                    }
                 }
+                if fallback != nil { break }
+            case .rateLimited:
+                Logger.shared.error("Source scan: search rate limited for \(name)")
+                return .failure(.rateLimited)
+            case .failed(let message):
+                Logger.shared.error("Source scan: search failed for \(name): \(message)")
+                return .failure(.network)
             }
         }
-        return nil
+
+        if let ref = fallback {
+            Logger.shared.log("Source: \(name) matched by fallback (\(ref.slug))")
+            rememberDiscovery(key, ref: ref)
+            return .found(ref)
+        }
+        if sawRelease { return .failure(.noIPA) }
+        if sawRepo { return .failure(.noRelease) }
+        return .failure(.noRepo)
     }
 }

@@ -118,6 +118,8 @@ struct InstalledAppsView: View {
     @State private var isScanning = false
     @State private var showMultitaskGuide = false
     @State private var batchQueue: [LocalApp] = []
+    @State private var batchTotal = 0
+    @State private var batchDone = 0
     @State private var batchStalled: LocalApp? = nil
     @State private var missingIPABackup: LocalApp? = nil
     @AppStorage("kInstalledSort") private var sortRaw: String = "name"
@@ -274,7 +276,7 @@ struct InstalledAppsView: View {
                             Text(L10n.t("排序", "Sort"))
                         }
                     } else if filter == .unbound {
-                        Button((L10n.t("检查来源", "Check Sources"))) {
+                        Button(scanButtonLabel) {
                             Task { await scanSources() }
                         }
                         .disabled(isScanning)
@@ -671,9 +673,39 @@ struct InstalledAppsView: View {
             }
         }
         walk(viewModel.savedRepos)
-        for id in repoIDs { await viewModel.fetchRepo(id: id) }
+        var failed = 0
+        for id in repoIDs {
+            await viewModel.fetchRepo(id: id)
+            if case .error = (viewModel.getRepo(id)?.fetchStatus ?? .idle) { failed += 1 }
+        }
         // fetchRepo only refreshes the cached list; the row buttons read the comparison result.
         viewModel.checkForUpdates(installedApps: downloadManager.installedApps)
+
+        let withUpdates = pendingSourceApps.count
+        if repoIDs.isEmpty {
+            NotificationManager.shared.show(
+                title: L10n.t("刷新源", "Refresh Sources"),
+                message: L10n.t("当前没有需要刷新的源", "Nothing to refresh"),
+                type: .info)
+        } else if failed == repoIDs.count {
+            NotificationManager.shared.show(
+                title: L10n.t("刷新源", "Refresh Sources"),
+                message: L10n.t("刷新源失败：源无法访问（网络或地址失效）",
+                                "Refresh failed: the source is unreachable (network or dead URL)"),
+                type: .error)
+        } else if withUpdates > 0 {
+            NotificationManager.shared.show(
+                title: L10n.t("刷新源", "Refresh Sources"),
+                message: L10n.t("已刷新 \(repoIDs.count) 个源 · \(withUpdates) 个有更新",
+                                "Refreshed \(repoIDs.count) source(s) · \(withUpdates) with updates"),
+                type: .success)
+        } else {
+            NotificationManager.shared.show(
+                title: L10n.t("刷新源", "Refresh Sources"),
+                message: L10n.t("已刷新 \(repoIDs.count) 个源 · 全部已是最新",
+                                "Refreshed \(repoIDs.count) source(s) · everything is up to date"),
+                type: .info)
+        }
     }
 
     /// Hand the .ipa to LiveContainer and remember which release we installed.
@@ -711,6 +743,8 @@ struct InstalledAppsView: View {
         }
         guard !queue.isEmpty else { return }
         batchQueue = queue.map { $0 }
+        batchTotal = batchQueue.count
+        batchDone = 0
         runNextBatchUpdate()
     }
 
@@ -728,6 +762,12 @@ struct InstalledAppsView: View {
                 batchQueue = []
                 return
             }
+            batchDone += 1
+            NotificationManager.shared.show(
+                title: L10n.t("全部安装", "Install All"),
+                message: L10n.t("已交给 LiveContainer：\(batchDone)/\(batchTotal)",
+                                "Handed to LiveContainer: \(batchDone)/\(batchTotal)"),
+                type: .info)
             downloadManager.watchInstalledVersion(for: app.bundleID, from: before, timeout: 120) {
                 Task { @MainActor in
                     let installed = downloadManager.installedApps
@@ -744,44 +784,117 @@ struct InstalledAppsView: View {
     }
 
     private func downloadAll(_ apps: [LocalApp]) {
+        var started = 0
         for app in apps {
             guard let url = updateURL(for: app) else { continue }
             if downloadManager.getLocalFile(for: url) != nil { continue }
             if downloadManager.downloadStates[url] != nil { continue }
             downloadManager.startDownload(url: url)
+            started += 1
+        }
+        if started > 0 {
+            NotificationManager.shared.show(
+                title: L10n.t("全部更新", "Update All"),
+                message: L10n.t("已开始下载 \(started) 个", "Started downloading \(started)"),
+                type: .info)
         }
     }
 
     private func checkUpdates() async {
         isScanning = true
+        defer { isScanning = false }
         viewModel.checkForUpdates(installedApps: downloadManager.installedApps)
         await github.refresh(installedApps: downloadManager.installedApps,
                              storeApps: viewModel.displayApps,
                              excludingCandidatesFor: fileSourceBundleIDs)
-                await BoundSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps, force: true)
-        isScanning = false
+        await BoundSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps, force: true)
+
+        let checked = boundApps.count
+        let updates = connectedUpdatesCount()
+        if let error = github.lastError, !error.isEmpty, !isCancellation(error) {
+            NotificationManager.shared.show(
+                title: L10n.t("检查更新", "Check Updates"),
+                message: L10n.t("检查更新失败：\(error)", "Check failed: \(error)"),
+                type: .error)
+        } else if updates > 0 {
+            NotificationManager.shared.show(
+                title: L10n.t("检查更新", "Check Updates"),
+                message: L10n.t("已检查 \(checked) 个应用 · \(updates) 个有更新",
+                                "Checked \(checked) app(s) · \(updates) with updates"),
+                type: .success)
+        } else {
+            NotificationManager.shared.show(
+                title: L10n.t("检查更新", "Check Updates"),
+                message: L10n.t("已检查 \(checked) 个应用 · 全部已是最新",
+                                "Checked \(checked) app(s) · everything is up to date"),
+                type: .info)
+        }
+    }
+
+    private func isCancellation(_ message: String) -> Bool {
+        message.contains("取消") || message.lowercased().contains("cancel")
+    }
+
+    private func connectedUpdatesCount() -> Int {
+        boundApps.filter { github.update(for: $0.bundleID) != nil }.count
+    }
+
+    private var scanButtonLabel: String {
+        if isScanning {
+            if let progress = github.scanProgress, progress.total > 0 {
+                let current = min(progress.done + 1, progress.total)
+                return L10n.t("正在检查 \(current)/\(progress.total)…", "Checking \(current)/\(progress.total)…")
+            }
+            return L10n.t("检查中…", "Checking…")
+        }
+        return L10n.t("检查来源", "Check Sources")
     }
 
     private func scanSources() async {
+        github.clearDiscoveryCooldown()
         isScanning = true
         await github.refresh(installedApps: downloadManager.installedApps,
                              storeApps: viewModel.displayApps,
-                             excludingCandidatesFor: fileSourceBundleIDs)
-                await BoundSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps, force: true)
+                             excludingCandidatesFor: fileSourceBundleIDs,
+                             discovering: true)
+        await BoundSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps, force: true)
         isScanning = false
+
         let found = unboundWithCandidate.count
-        if found == 0 {
+        let reasons = github.scanFailures.values
+        if found > 0 {
             NotificationManager.shared.show(
                 title: L10n.t("检查来源", "Check Sources"),
-                message: L10n.t("没有找到可绑定的源", "No bindable source found"),
-                type: .error
-            )
+                message: L10n.t("发现 \(found) 个可绑定源", "Found \(found) bindable source(s)"),
+                type: .success)
+        } else if reasons.contains(.rateLimited) {
+            NotificationManager.shared.show(
+                title: L10n.t("检查来源", "Check Sources"),
+                message: L10n.t("检查失败：搜索被限流（10 次/分钟），填 Token 或稍后再试",
+                                "Check failed: search is rate limited (10/min). Add a token or retry later."),
+                type: .error)
+        } else if reasons.contains(.network) {
+            NotificationManager.shared.show(
+                title: L10n.t("检查来源", "Check Sources"),
+                message: L10n.t("检查失败：网络无法访问 GitHub", "Check failed: GitHub is unreachable"),
+                type: .error)
+        } else if reasons.contains(.noIPA) {
+            NotificationManager.shared.show(
+                title: L10n.t("检查来源", "Check Sources"),
+                message: L10n.t("检查失败：有 Release，但里面没有 .ipa",
+                                "Check failed: releases exist but none contains an .ipa"),
+                type: .error)
+        } else if reasons.contains(.noRelease) {
+            NotificationManager.shared.show(
+                title: L10n.t("检查来源", "Check Sources"),
+                message: L10n.t("检查失败：找到仓库，但没有 Release",
+                                "Check failed: repositories found, but they have no releases"),
+                type: .error)
         } else {
             NotificationManager.shared.show(
                 title: L10n.t("检查来源", "Check Sources"),
-                message: L10n.t("发现 \(found) 个可绑定源，点「全部绑定」查看", "\(found) bindable source(s). Tap Bind All to review."),
-                type: .success
-            )
+                message: L10n.t("没有找到可绑定的源", "No bindable source found"),
+                type: .info)
         }
     }
 
