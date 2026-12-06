@@ -251,12 +251,13 @@ struct DownloadButton: View {
             .flatMap { downloadManager.installDate(for: $0) }
         let releaseDate = app.versionDate.flatMap { ISO8601DateFormatter().date(from: $0) }
         // Numeric versions compare by version; rolling tags ("nightly") compare by release date.
-        let hasNewer: Bool
-        if VersionText.isNumeric(app.version) {
-            hasNewer = installedVersion.map { VersionText.isNewer(app.version, than: $0) } ?? false
-        } else {
-            hasNewer = releaseDate.map { $0 > (installedDate ?? .distantPast).addingTimeInterval(60) } ?? false
-        }
+        // Body is a ViewBuilder: keep this an expression, not an if/else statement.
+        let hasNewer: Bool = {
+            if VersionText.isNumeric(app.version) {
+                return installedVersion.map { VersionText.isNewer(app.version, than: $0) } ?? false
+            }
+            return releaseDate.map { $0 > (installedDate ?? .distantPast).addingTimeInterval(60) } ?? false
+        }()
         // A downloaded build whose version never changes (rolling tags) is still installable.
         let pendingInstall = localURL != nil
             && (installedVersion == nil || localVersion != installedVersion || hasNewer)
