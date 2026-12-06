@@ -1146,7 +1146,9 @@ struct SettingsView: View {
     @State private var didSelectLiveContainer = false
     @State private var showSettingsHelp = false
     @State private var pickingRootFolder = false
-    @State private var showBindingImport = false
+    @State private var restoreImportKind: RestoreKind? = nil
+    @State private var shareFileURL: URL? = nil
+    @State private var showShareFile = false
     @State private var showBindingsExported = false
     @State private var tokenStatus: TokenStatus = .unset
     @State private var confirmClearToken = false
@@ -1184,7 +1186,7 @@ struct SettingsView: View {
                 updatesSection
                 githubSourcesSection
                 repositoriesSection
-                backupRestoreSection
+                dataRestoreSection
                 logsSection
         aboutSection
             }
@@ -1251,7 +1253,12 @@ struct SettingsView: View {
             
             .sheet(isPresented: $showExporter) { ShareSheet(activityItems: [exportJSONString]) }
             .sheet(isPresented: $showImporter) { ImportJSONView(viewModel: viewModel) }
-            .sheet(isPresented: $showBindingImport) { BindingImportSheet(center: github) }
+            .sheet(item: $restoreImportKind) { kind in
+                RestoreImportSheet(kind: kind, viewModel: viewModel, center: github, links: ExternalLinkStore.shared)
+            }
+            .sheet(isPresented: $showShareFile) {
+                if let url = shareFileURL { ShareSheet(activityItems: [url]) }
+            }
             .confirmationDialog(L10n.t("清空 token？", "Clear the token?"), isPresented: $confirmClearToken, titleVisibility: .visible) {
                 Button(L10n.t("清空", "Clear"), role: .destructive) {
                     gitHubToken = ""
@@ -1526,29 +1533,92 @@ struct SettingsView: View {
                 }
     }
 
-    @ViewBuilder private var backupRestoreSection: some View {
-                Section(L10n.t("备份源 / 恢复源", "Sources: backup / restore")) {
-                    Menu("Export Repos...") {
-                        Button("Copy as JSON") {
-                            if viewModel.savedRepos.contains(where: { $0.hasDisabledContentRecursive }) { showCopyAlert = true } else { if let s = viewModel.exportReposJSON() { UIPasteboard.general.string = s } }
-                        }
-                        Button("Copy as URL List") { UIPasteboard.general.string = viewModel.exportReposURLList() }
-                        if #available(iOS 16.0, *) {
-                            ShareLink(item: viewModel.exportReposJSON() ?? "", subject: Text("Livebox Repos"), preview: SharePreview("Livebox Repos")) { Text("Share JSON File") }
-                        } else {
-                            Button("Share JSON File") { if let s = viewModel.exportReposJSON() { exportJSONString = s; showExporter = true } }
+    @ViewBuilder private var dataRestoreSection: some View {
+        Section(L10n.t("数据还原", "Data restore")) {
+            restoreRow(L10n.t("我的源文件", "My sources"), kind: .sources)
+            restoreRow(L10n.t("我的绑定", "My bindings"), kind: .bindings)
+            restoreRow(L10n.t("我的外链", "My external links"), kind: .links)
+        }
+    }
+
+    @ViewBuilder
+    private func restoreRow(_ title: String, kind: RestoreKind) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.subheadline.weight(.semibold))
+            HStack(spacing: 10) {
+                Menu {
+                    Button(L10n.t("复制为 JSON", "Copy as JSON")) {
+                        switch kind {
+                        case .sources:
+                            if viewModel.savedRepos.contains(where: { $0.hasDisabledContentRecursive }) {
+                                showCopyAlert = true
+                            } else if let text = viewModel.exportReposJSON() {
+                                UIPasteboard.general.string = text
+                                NotificationManager.shared.show(
+                                    title: L10n.t("已复制", "Copied"),
+                                    message: L10n.t("源内容已复制为 JSON", "Sources copied as JSON"),
+                                    type: .success
+                                )
+                            }
+                        case .bindings:
+                            let payload = github.exportBindingsJSON()
+                            if !payload.isEmpty {
+                                UIPasteboard.general.string = payload
+                                showBindingsExported = true
+                            }
+                        case .links:
+                            UIPasteboard.general.string = ExternalLinkStore.shared.exportJSON()
+                            NotificationManager.shared.show(
+                                title: L10n.t("已复制", "Copied"),
+                                message: L10n.t("外链已复制为 JSON", "External links copied as JSON"),
+                                type: .success
+                            )
                         }
                     }
-                    Button("Import Repos (JSON)") { showImporter = true }
-                    Button("Export Bindings") {
-                        let payload = github.exportBindingsJSON()
-                        if !payload.isEmpty {
-                            UIPasteboard.general.string = payload
-                            showBindingsExported = true
+                    if kind == .sources {
+                        Button(L10n.t("复制为 URL 列表", "Copy as URL list")) {
+                            UIPasteboard.general.string = viewModel.exportReposURLList()
+                            NotificationManager.shared.show(
+                                title: L10n.t("已复制", "Copied"),
+                                message: L10n.t("源已复制为 URL 列表", "Sources copied as a URL list"),
+                                type: .success
+                            )
                         }
                     }
-                    Button("Import Bindings") { showBindingImport = true }
+                    Button(L10n.t("分享 JSON 文件", "Share JSON file")) {
+                        if let text = exportText(for: kind) {
+                            shareJSONFile(text, name: kind.fileName)
+                        }
+                    }
+                } label: {
+                    Label(L10n.t("导出", "Export"), systemImage: "square.and.arrow.up")
                 }
+                .buttonStyle(.bordered)
+
+                Button {
+                    restoreImportKind = kind
+                } label: {
+                    Label(L10n.t("导入", "Import"), systemImage: "square.and.arrow.down")
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func exportText(for kind: RestoreKind) -> String? {
+        switch kind {
+        case .sources: return viewModel.exportReposJSON()
+        case .bindings: return github.exportBindingsJSON()
+        case .links: return ExternalLinkStore.shared.exportJSON()
+        }
+    }
+
+    private func shareJSONFile(_ text: String, name: String) {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        try? text.write(to: url, atomically: true, encoding: .utf8)
+        shareFileURL = url
+        showShareFile = true
     }
 
     @ViewBuilder private var logsSection: some View {
@@ -1854,6 +1924,129 @@ struct ImportJSONView: View { @ObservedObject var viewModel: AppStoreViewModel; 
 struct ShareSheet: UIViewControllerRepresentable { let activityItems: [Any]; func makeUIViewController(context: Context) -> UIActivityViewController { UIActivityViewController(activityItems: activityItems, applicationActivities: nil) }; func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {} }
 
 
+// MARK: - Data restore
+
+enum RestoreKind: String, Identifiable {
+    case sources
+    case bindings
+    case links
+
+    var id: String { rawValue }
+
+    var fileName: String {
+        switch self {
+        case .sources: return "livebox-sources.json"
+        case .bindings: return "livebox-bindings.json"
+        case .links: return "livebox-external-links.json"
+        }
+    }
+
+    var placeholder: String {
+        switch self {
+        case .sources: return L10n.t("粘贴源 JSON，或一行一个 URL", "Paste source JSON, or one URL per line")
+        case .bindings: return L10n.t("粘贴绑定的 JSON", "Paste the bindings JSON")
+        case .links: return L10n.t("粘贴外链的 JSON", "Paste the external links JSON")
+        }
+    }
+
+    var footnote: String {
+        switch self {
+        case .sources:
+            return L10n.t("按 URL 去重合并，不删除现有源；本地 feed 源与无效条目会被跳过。",
+                          "Merge by URL, never delete existing sources; local feed files and invalid entries are skipped.")
+        case .bindings:
+            return L10n.t("按 bundle ID 覆盖，保留状态与置信度。",
+                          "Overwrite by bundle ID, keeping state and confidence.")
+        case .links:
+            return L10n.t("按 bundle ID 覆盖；导入后会重新检测链接，旧缓存信息不保留。",
+                          "Overwrite by bundle ID; links are re-checked after import and old cache data is dropped.")
+        }
+    }
+}
+
+struct RestoreImportSheet: View {
+    let kind: RestoreKind
+    @ObservedObject var viewModel: AppStoreViewModel
+    @ObservedObject var center: GitHubSourceCenter
+    @ObservedObject var links: ExternalLinkStore
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    @State private var showFileImporter = false
+    @State private var resultText = ""
+    @State private var showResult = false
+    @State private var succeeded = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section(header: Text(kind.placeholder)) {
+                    TextEditor(text: $text)
+                        .frame(minHeight: 180)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                    HStack {
+                        Button(L10n.t("从剪贴板粘贴", "Paste from clipboard")) {
+                            if let value = UIPasteboard.general.string { text = value }
+                        }
+                        Spacer()
+                        Button(L10n.t("从文件导入", "Import from file")) { showFileImporter = true }
+                    }
+                }
+                Section {
+                    Text(kind.footnote)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+            .navigationTitle(L10n.t("导入 · 数据还原", "Import · Data restore"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L10n.t("取消", "Cancel")) { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(L10n.t("导入", "Import")) { performImport() }
+                        .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.json, .plainText]) { result in
+                guard case .success(let url) = result else { return }
+                let access = url.startAccessingSecurityScopedResource()
+                defer { if access { url.stopAccessingSecurityScopedResource() } }
+                if let data = try? Data(contentsOf: url), let value = String(data: data, encoding: .utf8) {
+                    text = value
+                }
+            }
+            .alert(L10n.t("导入结果", "Import result"), isPresented: $showResult) {
+                Button(L10n.t("知道了", "OK"), role: .cancel) {
+                    if succeeded { dismiss() }
+                }
+            } message: {
+                Text(resultText)
+            }
+        }
+    }
+
+    private func performImport() {
+        let summary: RestoreSummary
+        switch kind {
+        case .sources: summary = viewModel.importReposMerging(text)
+        case .bindings: summary = center.importBindingsJSON(text)
+        case .links: summary = ExternalLinkStore.shared.importJSON(text)
+        }
+        succeeded = summary.added > 0 || summary.replaced > 0
+        var parts = [
+            "\(L10n.t("新增", "Added")) \(summary.added)",
+            "\(L10n.t("覆盖", "Replaced")) \(summary.replaced)",
+            "\(L10n.t("跳过", "Skipped")) \(summary.skipped)"
+        ]
+        if let note = summary.note { parts.append(note) }
+        resultText = parts.joined(separator: " · ")
+        showResult = true
+    }
+}
+
 // MARK: - GitHub Source Confirmation
 
 struct SourceConfirmationSheet: View {
@@ -2139,59 +2332,7 @@ struct ManualSourceSheet: View {
     }
 }
 
-// MARK: - Binding Transfer
-
-struct BindingImportSheet: View {
-    @ObservedObject var center: GitHubSourceCenter
-    @Environment(\.dismiss) private var dismiss
-    @State private var text = ""
-    @State private var message = ""
-    
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section("Bindings JSON") {
-                    TextEditor(text: $text)
-                        .frame(minHeight: 180)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                    Button("Paste from Clipboard") {
-                        if let s = UIPasteboard.general.string { text = s }
-                    }
-                }
-                if !message.isEmpty {
-                    Section {
-                        Text(message)
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                }
-                Section {
-                    Text("Importing merges these bindings into the app. Only entries with the same bundle ID are overwritten.")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-            }
-            .navigationTitle("Import Bindings")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Import") {
-                        let count = center.importBindingsJSON(text)
-                        message = count > 0 ? "Imported \(count) binding(s)." : "No valid bindings found."
-                        if count > 0 {
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { dismiss() }
-                        }
-                    }
-                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-        }
-    }
-}
+// MARK: - Data restore
 
 /// Which folder the Downloads tab is listing.
 enum FileScope: Hashable {

@@ -780,25 +780,33 @@ final class GitHubSourceCenter: ObservableObject {
         return text
     }
 
-    /// Merges bindings from a previously exported payload. Returns how many were applied.
+    /// Merges bindings from a previously exported payload. Entries are replaced by bundle ID and
+    /// keep their state / confidence / timestamp.
     @discardableResult
-    func importBindingsJSON(_ text: String) -> Int {
-        guard let data = text.data(using: .utf8) else { return 0 }
+    func importBindingsJSON(_ text: String) -> RestoreSummary {
+        var summary = RestoreSummary()
+        guard let data = text.data(using: .utf8) else {
+            summary.skipped = 1
+            return summary
+        }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        guard let payload = try? decoder.decode(GitHubBindingsExport.self, from: data) else { return 0 }
-        var applied = 0
-        for (bundleID, bound) in payload.bindings where !bundleID.isEmpty {
+        guard let payload = try? decoder.decode(GitHubBindingsExport.self, from: data) else {
+            summary.skipped = 1
+            return summary
+        }
+        let existing = GitHubProvenanceStore.shared.sources
+        for (bundleID, bound) in payload.bindings where !bundleID.isEmpty && bundleID != "unknown" {
+            if existing[bundleID] != nil { summary.replaced += 1 } else { summary.added += 1 }
             GitHubProvenanceStore.shared.setRef(bound.ref,
                                                 state: bound.state,
                                                 confidence: bound.confidence,
                                                 for: bundleID)
-            applied += 1
         }
-        if applied > 0 {
+        if summary.added + summary.replaced > 0 {
             Task { await refresh(installedApps: lastInstalledApps, storeApps: lastStoreApps) }
         }
-        return applied
+        return summary
     }
 
     // MARK: Helpers

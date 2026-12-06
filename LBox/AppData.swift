@@ -232,6 +232,14 @@ struct ExportableRepo: Codable {
     }
 }
 
+/// Result of one import in 设置 › 数据还原.
+struct RestoreSummary {
+    var added = 0
+    var replaced = 0
+    var skipped = 0
+    var note: String? = nil
+}
+
 struct SavedRepo: Codable, Identifiable, Hashable, Sendable {
     var id: String
     var name: String
@@ -990,20 +998,91 @@ class AppStoreViewModel: ObservableObject {
         return savedRepos.map { $0.allURLs(onlyEnabled: onlyEnabled) }.filter { !$0.isEmpty }.joined(separator: "\n")
     }
     
-    func importReposJSON(_ json: String) {
-        guard let data = json.data(using: .utf8) else { return }
-        if let exported = try? JSONDecoder().decode([ExportableRepo].self, from: data) {
-            let imported = exported.map { $0.toSavedRepo() }
-            if savedRepos.isEmpty { savedRepos = imported } else { savedRepos.append(contentsOf: imported) }
-        } else if let single = try? JSONDecoder().decode(ExportableRepo.self, from: data) {
-            savedRepos.append(single.toSavedRepo())
-        } else if let full = try? JSONDecoder().decode([SavedRepo].self, from: data) {
-            if savedRepos.isEmpty { savedRepos = full } else { savedRepos.append(contentsOf: full) }
+    /// Import used by 设置 › 数据还原 › 我的源文件: merge by URL, never delete existing sources,
+    /// and skip the local feed files (their paths are re-created by the app itself).
+    func importReposMerging(_ text: String) -> RestoreSummary {
+        var summary = RestoreSummary()
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            summary.skipped = 1
+            return summary
         }
-        saveRepos()
-        Task { await fetchAllRepos() }
+
+        var candidates: [SavedRepo] = []
+        if trimmed.hasPrefix("[") || trimmed.hasPrefix("{") {
+            guard let data = trimmed.data(using: .utf8) else {
+                summary.skipped = 1
+                return summary
+            }
+            if let exported = try? JSONDecoder().decode([ExportableRepo].self, from: data) {
+                candidates = exported.map { $0.toSavedRepo() }
+            } else if let single = try? JSONDecoder().decode(ExportableRepo.self, from: data) {
+                candidates = [single.toSavedRepo()]
+            } else if let full = try? JSONDecoder().decode([SavedRepo].self, from: data) {
+                candidates = full
+            } else {
+                summary.skipped = 1
+                return summary
+            }
+        } else {
+            for raw in trimmed.components(separatedBy: .newlines) {
+                let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !line.isEmpty, !line.hasPrefix("#") else { continue }
+                let fixed = line.lowercased().hasPrefix("http") ? line : "https://" + line
+                if let url = URL(string: fixed), url.host != nil {
+                    candidates.append(SavedRepo(url: url))
+                } else {
+                    summary.skipped += 1
+                }
+            }
+        }
+
+        var existingURLs = Set<String>()
+        func collect(_ nodes: [SavedRepo]) {
+            for node in nodes {
+                if let url = node.url { existingURLs.insert(url.absoluteString) }
+                if let children = node.children { collect(children) }
+            }
+        }
+        collect(savedRepos)
+
+        func leaves(_ repo: SavedRepo) -> [SavedRepo] {
+            if repo.repoListURL == nil, let children = repo.children {
+                return children.flatMap { leaves($0) }
+            }
+            return repo.url == nil ? [] : [repo]
+        }
+
+        var added: [SavedRepo] = []
+        for candidate in candidates.flatMap({ leaves($0) }) {
+            guard let url = candidate.url else {
+                summary.skipped += 1
+                continue
+            }
+            if Self.isLocalFeedURL(url) || existingURLs.contains(url.absoluteString) {
+                summary.skipped += 1
+                continue
+            }
+            existingURLs.insert(url.absoluteString)
+            added.append(candidate)
+        }
+
+        if !added.isEmpty {
+            savedRepos.append(contentsOf: added)
+            saveRepos()
+            summary.added = added.count
+            Task { await fetchAllRepos() }
+        }
+        return summary
     }
-    
+
+    /// The two feed files are owned by the app; importing them would bake in a path that changes.
+    static func isLocalFeedURL(_ url: URL) -> Bool {
+        if url.isFileURL { return true }
+        let name = url.lastPathComponent.lowercased()
+        return name == "bound_feed.json" || name == "external_feed.json"
+    }
+
     func resetReposToDefault() {
         // Use the list that ships inside the app, so the defaults never depend on a remote
         // server that can disappear. Falls back to the upstream list only if the bundled
