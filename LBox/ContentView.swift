@@ -1148,6 +1148,15 @@ struct SettingsView: View {
     @State private var pickingRootFolder = false
     @State private var showBindingImport = false
     @State private var showBindingsExported = false
+    @State private var tokenStatus: TokenStatus = .unset
+    @State private var confirmClearToken = false
+
+    enum TokenStatus: Equatable {
+        case unset
+        case checking
+        case valid(login: String?, limit: Int?)
+        case invalid
+    }
     /// Kept out of the view body: an inline ternary there pushes the type-checker over its limit.
     /// One line summary for the backup section (interpolating a formatter call inside a
     /// LocalizedStringKey is what made the type-checker give up here).
@@ -1180,6 +1189,7 @@ struct SettingsView: View {
         aboutSection
             }
             .navigationTitle("Settings")
+            .task(id: gitHubToken) { await validateTokenDebounced() }
             .fileImporter(isPresented: $showFolderImporter, allowedContentTypes: [.folder]) { res in 
                 if case .success(let url) = res { 
                     if pickingRootFolder {
@@ -1242,6 +1252,14 @@ struct SettingsView: View {
             .sheet(isPresented: $showExporter) { ShareSheet(activityItems: [exportJSONString]) }
             .sheet(isPresented: $showImporter) { ImportJSONView(viewModel: viewModel) }
             .sheet(isPresented: $showBindingImport) { BindingImportSheet(center: github) }
+            .confirmationDialog(L10n.t("清空 token？", "Clear the token?"), isPresented: $confirmClearToken, titleVisibility: .visible) {
+                Button(L10n.t("清空", "Clear"), role: .destructive) {
+                    gitHubToken = ""
+                    tokenStatus = .unset
+                    Logger.shared.log("GitHub token: cleared")
+                }
+                Button(L10n.t("取消", "Cancel"), role: .cancel) { }
+            }
             .alert("Bindings copied", isPresented: $showBindingsExported) {
                 Button("OK", role: .cancel) { }
             } message: {
@@ -1402,53 +1420,85 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var githubSourcesSection: some View {
-                Section("GitHub Sources") {
-                    HStack {
-                        Text("Tracked")
-                        Spacer()
-                        Text("\(provenance.sources.count) apps")
-                            .foregroundColor(.secondary)
-                    }
-                    HStack {
-                        Text("Pending confirmation")
-                        Spacer()
-                        Text("\(github.candidates.count)")
-                            .foregroundColor(github.candidates.isEmpty ? Color.secondary : Color.orange)
-                    }
-                    Text("Confirm update sources from the orange banner on the Apps tab. A confirmation is permanent.")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                    TextField("Personal access token (optional)", text: $gitHubToken)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                    Button("Refresh GitHub Releases") {
-                        Task {
-                            await GitHubSourceCenter.shared.refresh(
-                                installedApps: dm.installedApps,
-                                storeApps: viewModel.displayApps
-                            )
-                        }
-                    }
-                    if !github.statusText.isEmpty {
-                        Text(github.statusText)
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                    Text("A token raises the GitHub API limit from 60 to 5000 requests per hour.")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                    Button("Export Bindings") {
-                        let payload = github.exportBindingsJSON()
-                        if !payload.isEmpty {
-                            UIPasteboard.general.string = payload
-                            showBindingsExported = true
-                        }
-                    }
-                    Button("Import Bindings") { showBindingImport = true }
-                    Text("Bindings live inside the app, so reinstalling or changing the bundle ID loses them. Export first, then import after installing.")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
+        Section("github token") {
+            HStack(alignment: .firstTextBaseline) {
+                Text(gitHubToken.isEmpty ? L10n.t("未设置", "Not set") : L10n.t("已保存", "Saved"))
+                Spacer(minLength: 8)
+                Text(tokenDetailText)
+                    .font(.footnote)
+                    .foregroundColor(tokenDetailColor)
+                    .multilineTextAlignment(.trailing)
+                    .lineLimit(2)
+                if !gitHubToken.isEmpty {
+                    Button(L10n.t("删除", "Delete")) { confirmClearToken = true }
+                        .font(.footnote)
+                        .foregroundColor(.red)
                 }
+            }
+            TextField("github_pat_…", text: $gitHubToken)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .font(.system(.footnote, design: .monospaced))
+                .onSubmit { Task { await validateTokenNow() } }
+            Text(L10n.t("填 token 可以把 GitHub API 限额从 60 次/小时提到 5000 次/小时。",
+                        "A token raises the GitHub API limit from 60 to 5000 requests per hour."))
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
+    }
+
+    private var tokenDetailText: String {
+        switch tokenStatus {
+        case .unset:
+            return gitHubToken.isEmpty
+                ? L10n.t("限额 60 次/小时", "60 requests/hour")
+                : L10n.t("校验中…", "Checking…")
+        case .checking:
+            return L10n.t("校验中…", "Checking…")
+        case .valid(let login, let limit):
+            var parts: [String] = []
+            if let login { parts.append("\(L10n.t("用户名", "user")) \(login)") }
+            if let limit { parts.append("\(L10n.t("限额", "limit")) \(limit)/\(L10n.t("小时", "hour"))") }
+            return parts.isEmpty ? L10n.t("已校验", "Verified") : parts.joined(separator: " · ")
+        case .invalid:
+            return L10n.t("Token 无效或已过期", "Invalid or expired token")
+        }
+    }
+
+    private var tokenDetailColor: Color {
+        switch tokenStatus {
+        case .valid(_, _): return .green
+        case .invalid: return .red
+        default: return .secondary
+        }
+    }
+
+    @MainActor
+    private func validateTokenNow() async {
+        let token = gitHubToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty else { tokenStatus = .unset; return }
+        tokenStatus = .checking
+        do {
+            let info = try await GitHubAPI.validateToken(token)
+            guard gitHubToken.trimmingCharacters(in: .whitespacesAndNewlines) == token else { return }
+            tokenStatus = .valid(login: info.login, limit: info.limit)
+            let masked = info.login.map { String($0.prefix(1)) + "***" } ?? "-"
+            Logger.shared.log("GitHub token: valid, user \(masked), limit \(info.limit ?? 0)/h")
+        } catch {
+            guard gitHubToken.trimmingCharacters(in: .whitespacesAndNewlines) == token else { return }
+            tokenStatus = .invalid
+            Logger.shared.error("GitHub token: invalid (\(error.localizedDescription))")
+        }
+    }
+
+    /// Types pause briefly before the request, so pasting a token costs one check, not one per key.
+    @MainActor
+    private func validateTokenDebounced() async {
+        let token = gitHubToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty else { tokenStatus = .unset; return }
+        try? await Task.sleep(nanoseconds: 700_000_000)
+        if Task.isCancelled { return }
+        await validateTokenNow()
     }
 
     @ViewBuilder private var repositoriesSection: some View {
@@ -1490,6 +1540,14 @@ struct SettingsView: View {
                         }
                     }
                     Button("Import Repos (JSON)") { showImporter = true }
+                    Button("Export Bindings") {
+                        let payload = github.exportBindingsJSON()
+                        if !payload.isEmpty {
+                            UIPasteboard.general.string = payload
+                            showBindingsExported = true
+                        }
+                    }
+                    Button("Import Bindings") { showBindingImport = true }
                 }
     }
 

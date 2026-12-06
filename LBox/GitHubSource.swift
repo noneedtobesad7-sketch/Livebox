@@ -291,6 +291,14 @@ enum GitHubAPIError: LocalizedError {
     }
 }
 
+/// What `GET /rate_limit` (plus an optional `GET /user`) says about a token. The limit itself is
+/// the only way to tell a real token (5000/h) from the anonymous 60/h.
+struct GitHubTokenInfo {
+    let login: String?
+    let limit: Int?
+    let used: Int?
+}
+
 enum GitHubAPI {
     static func fetchReleases(_ ref: GitHubSourceRef, token: String?) async throws -> [GitHubRelease] {
         guard let url = ref.releasesURL else { throw URLError(.badURL) }
@@ -353,6 +361,34 @@ enum GitHubAPI {
         } catch {
             return []
         }
+    }
+
+    /// `GET /rate_limit` is cheap and does not count against the core limit. A 401 means the token
+    /// is bad; a token that cannot read `/user` is still valid, it just has no login name to show.
+    static func validateToken(_ token: String) async throws -> GitHubTokenInfo {
+        func get(_ url: URL) async throws -> [String: Any] {
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 20
+            request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            request.setValue("LBox", forHTTPHeaderField: "User-Agent")
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse else { throw GitHubAPIError.badPayload }
+            if http.statusCode == 401 { throw GitHubAPIError.http(401) }
+            guard http.statusCode < 400 else { throw GitHubAPIError.http(http.statusCode) }
+            guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw GitHubAPIError.badPayload
+            }
+            return json
+        }
+
+        let limits = try await get(URL(string: "https://api.github.com/rate_limit")!)
+        let core = (limits["resources"] as? [String: Any])?["core"] as? [String: Any]
+        var login: String?
+        if let user = try? await get(URL(string: "https://api.github.com/user")!) {
+            login = user["login"] as? String
+        }
+        return GitHubTokenInfo(login: login, limit: core?["limit"] as? Int, used: core?["used"] as? Int)
     }
 }
 
