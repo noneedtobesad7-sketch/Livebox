@@ -284,6 +284,7 @@ struct StoreView: View {
     }
 
     @ObservedObject var viewModel: AppStoreViewModel
+    @EnvironmentObject var downloadManager: DownloadManager
     @State private var showBindingsOnly = false
 
     private func isFeed(_ repo: SavedRepo) -> Bool {
@@ -355,6 +356,11 @@ struct StoreView: View {
             .searchable(text: $viewModel.searchText, prompt: "Search apps, bundles...")
             .refreshable {
                 await viewModel.fetchAllRepos()
+                // A raw re-fetch of the bound feed used to surface duplicate entries from an old
+                // feed file; rebuild it from the bindings so the list always stays unique.
+                await BoundSourceFeed.sync(viewModel: viewModel,
+                                           installedApps: downloadManager.installedApps,
+                                           force: true)
                 SourceRefresh.markFetched()
             }
         }

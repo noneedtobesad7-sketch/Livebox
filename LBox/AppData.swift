@@ -1088,7 +1088,10 @@ class AppStoreViewModel: ObservableObject {
             // Offload decoding to background thread
             let (decoded, apps) = try await Task.detached {
                 let decoded = try JSONDecoder().decode(RepoResponse.self, from: data)
-                let apps = decoded.apps.map { var app = $0; app.sourceRepoName = decoded.name; return app }
+                var seen = Set<String>()
+                let apps = decoded.apps
+                    .filter { seen.insert("\($0.bundleIdentifier)|\($0.name)|\($0.downloadURL)").inserted }
+                    .map { var app = $0; app.sourceRepoName = decoded.name; return app }
                 return (decoded, apps)
             }.value
             
