@@ -258,9 +258,16 @@ struct DownloadButton: View {
             }
             return releaseDate.map { $0 > (installedDate ?? .distantPast).addingTimeInterval(60) } ?? false
         }()
-        // A downloaded build whose version never changes (rolling tags) is still installable.
+        // A freshly downloaded copy is installable even when the package version never changes
+        // (rolling tags): compare the file date against the installed build instead.
+        let localDate = localURL.flatMap {
+            (try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        }
+        let localLooksNewer = localDate.map {
+            $0 > (installedDate ?? .distantPast).addingTimeInterval(60)
+        } ?? false
         let pendingInstall = localURL != nil
-            && (installedVersion == nil || localVersion != installedVersion || hasNewer)
+            && (installedVersion == nil || localVersion != installedVersion || hasNewer || localLooksNewer)
         let status = downloadURL.flatMap { downloadManager.getStatus(for: $0) }
 
         HStack(spacing: 10) {
