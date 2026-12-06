@@ -29,10 +29,14 @@ enum BoundSourceFeed {
     }
 
     private static func isFeedRepo(_ repo: SavedRepo) -> Bool {
-        guard let url = repo.url, url.isFileURL else { return false }
-        // Compare by file name: an overwrite install moves the data container, so the stored
-        // absolute path becomes stale and a fresh entry was added next to it.
-        return url.lastPathComponent == fileURL.lastPathComponent
+        if let url = repo.url, url.isFileURL,
+           url.lastPathComponent == fileURL.lastPathComponent {
+            return true
+        }
+        // An entry written by an older build can point at a stale container path (or none at all),
+        // in which case the URL check misses it and every sync added yet another copy.
+        let names = [displayName, "我的绑定", "My bindings"]
+        return names.contains { $0 == repo.name }
     }
 
     /// Earlier builds could insert the feed twice (two syncs racing); keep one entry and enable it.
@@ -43,17 +47,41 @@ enum BoundSourceFeed {
     }
 
     private static func dedupe(viewModel: AppStoreViewModel) {
-        let matches = viewModel.savedRepos.filter(isFeedRepo)
+        var matches: [SavedRepo] = []
+        func walk(_ nodes: [SavedRepo]) {
+            for node in nodes {
+                if isFeedRepo(node) { matches.append(node) }
+                if let children = node.children { walk(children) }
+            }
+        }
+        walk(viewModel.savedRepos)
         guard !matches.isEmpty else { return }
         let keep = matches.max(by: { ($0.cachedApps?.count ?? 0) < ($1.cachedApps?.count ?? 0) }) ?? matches[0]
         let keepID = keep.id
-        let removed = matches.count - 1
-        viewModel.savedRepos.removeAll { isFeedRepo($0) && $0.id != keepID }
-        if let index = viewModel.savedRepos.firstIndex(where: { $0.id == keepID }) {
-            viewModel.savedRepos[index].isEnabled = true
-            viewModel.savedRepos[index].url = fileURL
+        func prune(_ nodes: inout [SavedRepo]) {
+            nodes.removeAll { isFeedRepo($0) && $0.id != keepID }
+            for i in nodes.indices where nodes[i].children != nil {
+                if var children = nodes[i].children {
+                    prune(&children)
+                    nodes[i].children = children
+                }
+            }
         }
+        prune(&viewModel.savedRepos)
+        func heal(_ nodes: inout [SavedRepo]) {
+            for i in nodes.indices {
+                if nodes[i].id == keepID {
+                    nodes[i].isEnabled = true
+                    nodes[i].url = fileURL
+                } else if var children = nodes[i].children {
+                    heal(&children)
+                    nodes[i].children = children
+                }
+            }
+        }
+        heal(&viewModel.savedRepos)
         viewModel.saveRepos()
+        let removed = matches.count - 1
         if removed > 0 {
             Logger.shared.log("BoundSourceFeed: removed \(removed) duplicate source entr(ies)")
         }
@@ -185,12 +213,14 @@ enum BoundSourceFeed {
         guard var repo = viewModel.getRepo(repoID),
               let decoded = try? JSONDecoder().decode(RepoResponse.self, from: data) else { return }
         repo.name = displayName
-        repo.cachedApps = decoded.apps.map { app in
+        var seen = Set<String>()
+        let unique = decoded.apps.filter { seen.insert($0.bundleIdentifier).inserted }
+        repo.cachedApps = unique.map { app in
             var copy = app
             copy.sourceRepoName = displayName
             return copy
         }
-        repo.appCount = decoded.apps.count
+        repo.appCount = unique.count
         repo.fetchStatus = .success
         repo.isEnabled = true
         viewModel.updateNode(repo)
