@@ -40,18 +40,8 @@ struct AppDetailView: View {
     
     var headerSection: some View {
         HStack(alignment: .top, spacing: 16) {
-            AsyncImage(url: URL(string: app.iconURL ?? "")) { phase in
-                if let image = phase.image {
-                    image.resizable()
-                } else if phase.error != nil {
-                    Color.gray
-                } else {
-                    Color.gray.opacity(0.3)
-                }
-            }
-            .frame(width: 100, height: 100)
-            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .shadow(radius: 2)
+            StoreAppIcon(urlString: app.iconURL, size: 100, cornerRadius: 22)
+                .shadow(radius: 2)
             
             VStack(alignment: .leading, spacing: 6) {
                 Text(app.name)

@@ -422,9 +422,7 @@ struct AppListRow: View {
     }
     var body: some View {
         HStack(spacing: 16) {
-            AsyncImage(url: URL(string: app.iconURL ?? "")) { phase in
-                if let image = phase.image { image.resizable() } else { Color.gray.opacity(0.2) }
-            }.aspectRatio(contentMode: .fill).frame(width: 60, height: 60).clipShape(RoundedRectangle(cornerRadius: 12))
+            StoreAppIcon(urlString: app.iconURL, size: 60)
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text(app.name).font(.headline).lineLimit(1)

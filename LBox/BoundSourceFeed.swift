@@ -159,6 +159,9 @@ enum BoundSourceFeed {
                                                    "Update check unavailable (rate limit or network)")
                 ]
                 if let date = known?.publishedAt { entry["versionDate"] = ISO8601DateFormatter().string(from: date) }
+                if let icon = await SourceIconResolver.iconURLString(for: bound.ref, bundleID: bundleID, installedApp: installedApp) {
+                    entry["iconURL"] = icon
+                }
                 apps.append(entry)
                 continue
             }
@@ -173,6 +176,9 @@ enum BoundSourceFeed {
             ]
             if let date = latest.publishedAt { entry["versionDate"] = date }
             if let size = asset.size { entry["size"] = size }
+            if let icon = await SourceIconResolver.iconURLString(for: bound.ref, bundleID: bundleID, installedApp: installedApp) {
+                entry["iconURL"] = icon
+            }
             apps.append(entry)
         }
 
