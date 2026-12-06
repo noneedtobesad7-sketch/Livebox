@@ -261,9 +261,10 @@ class DownloadManager: NSObject, ObservableObject {
         self.snapshotCount = UserDefaults.standard.object(forKey: "kSnapshotCount") as? Int ?? 1
         super.init()
         self.keepAppBackups = UserDefaults.standard.object(forKey: "kKeepAppBackups") as? Bool ?? true
-        let config = URLSessionConfiguration.background(withIdentifier: kBackgroundSessionID)
-        config.isDiscretionary = false
-        config.sessionSendsLaunchEvents = true
+        // A background session needs AppDelegate.handleEventsForBackgroundURLSession to finish;
+        // without it the completion handler stays nil and the system keeps waiting. A plain
+        // default session keeps downloads working while the app is foregrounded.
+        let config = URLSessionConfiguration.default
         config.waitsForConnectivity = true
         config.timeoutIntervalForResource = 86400 
         config.timeoutIntervalForRequest = 600 
@@ -406,7 +407,6 @@ class DownloadManager: NSObject, ObservableObject {
             let name = item.lastPathComponent
             guard name.lowercased().hasSuffix(".ipa") else { return false }
             guard let range = name.range(of: appName + "_"), range.lowerBound == name.startIndex else { return false }
-            guard let first = name[range.upperBound...].first, first.isNumber else { return false }
             return true
         }
         let sorted = mine.sorted {
@@ -552,10 +552,6 @@ class DownloadManager: NSObject, ObservableObject {
         
         let destOriginal = currentDownloadFolder.appendingPathComponent(url.lastPathComponent)
         if FileManager.default.fileExists(atPath: destOriginal.path) { return destOriginal }
-        
-        let zipName = dest.deletingPathExtension().appendingPathExtension("zip").lastPathComponent
-        let zipDest = currentDownloadFolder.appendingPathComponent(zipName)
-        if FileManager.default.fileExists(atPath: zipDest.path) { return zipDest }
         
         return nil
     }
@@ -906,7 +902,6 @@ class DownloadManager: NSObject, ObservableObject {
     private func migrateLooseBackups() {
         let key = "kBackupsSplitApplied"
         guard !UserDefaults.standard.bool(forKey: key) else { return }
-        UserDefaults.standard.set(true, forKey: key)
         let fm = FileManager.default
         guard let items = try? fm.contentsOfDirectory(at: backupDirectory,
                                                      includingPropertiesForKeys: [.isDirectoryKey]) else { return }
@@ -917,7 +912,14 @@ class DownloadManager: NSObject, ObservableObject {
                 moved += 1
             }
         }
-        if moved > 0 { Logger.shared.log("Migration: moved \(moved) archive(s) into latest/") }
+        // Only mark the migration as done when nothing is left behind; a failed move must be
+        // retried on the next launch instead of being silently forgotten.
+        let leftovers = (try? fm.contentsOfDirectory(at: backupDirectory, includingPropertiesForKeys: nil))?
+            .filter { $0.pathExtension.lowercased() == "ipa" }.count ?? 0
+        if leftovers == 0 {
+            UserDefaults.standard.set(true, forKey: key)
+        }
+        if moved > 0 { Logger.shared.log("Migration: moved \(moved) archive(s) into latest/, left \(leftovers)") }
     }
 
     /// 2.0.x kept full snapshots as `ipa_backups/<UUID>/`; they now live in `ipa_fullsnapshots/`.
@@ -1149,7 +1151,16 @@ class DownloadManager: NSObject, ObservableObject {
     }
     
     func startDownload(url: URL) {
-        if getLocalFile(for: url) != nil { return }
+        if let existing = getLocalFile(for: url) {
+            // Same URL and file name does not mean "this release": rolling tags reuse both. The
+            // caller only reaches this path for a release it considers downloadable, so drop the
+            // old copy instead of returning without any feedback.
+            try? FileManager.default.removeItem(at: existing)
+            var map = remoteLocalMap
+            map.removeValue(forKey: url.absoluteString)
+            remoteLocalMap = map
+            Logger.shared.log("Download: replaced stale local copy \(existing.lastPathComponent)")
+        }
         if case .paused = getStatus(for: url) {
             resumeDownload(url: url)
             return
@@ -1390,16 +1401,18 @@ class DownloadManager: NSObject, ObservableObject {
     func renameFile(_ fileURL: URL, newName: String) {
         let folder = fileURL.deletingLastPathComponent()
         let newURL = folder.appendingPathComponent(newName)
+        let accessed = startAccessing(fileURL)
+        defer { if accessed { fileURL.stopAccessingSecurityScopedResource() } }
         do {
-            if startAccessing(fileURL) { defer { fileURL.stopAccessingSecurityScopedResource() } }
             if FileManager.default.fileExists(atPath: newURL.path) {
-                print("Error: File already exists")
+                Logger.shared.error("Rename failed: \(newName) already exists")
                 return
             }
             try FileManager.default.moveItem(at: fileURL, to: newURL)
             refreshFileList()
+            Logger.shared.log("Rename: \(fileURL.lastPathComponent) -> \(newName)")
         } catch {
-            print("Rename failed: \(error)")
+            Logger.shared.error("Rename failed: \(error.localizedDescription)")
         }
     }
     
@@ -1443,6 +1456,14 @@ class DownloadManager: NSObject, ObservableObject {
         return dir
     }
     
+    /// Read-only location shown in Settings: `<LiveContainer folder>/LCBoxInstall`.
+    var lcHandoffPathDisplay: String {
+        guard let dir = lcHandoffDirectory else { return L10n.t("未设置", "Not set") }
+        let home = NSHomeDirectory()
+        let path = dir.path
+        return path.hasPrefix(home) ? "~" + path.dropFirst(home.count) : path
+    }
+
     /// Opens LiveContainer's install flow for this .ipa.
     ///
     /// LiveContainer can read anything inside its own container, and this app is a guest inside
@@ -1451,7 +1472,12 @@ class DownloadManager: NSObject, ObservableObject {
     @discardableResult
     func handOffToLiveContainer(_ ipa: URL, app: LocalApp? = nil) async -> Bool {
         guard ipa.pathExtension.lowercased() == "ipa" else { return false }
-        if let app {
+        // Callers such as the store detail page do not pass an app; without this lookup the whole
+        // backup chain below was skipped for those entry points.
+        let target = app ?? installedApps.first {
+            $0.bundleID == (IPAValidation.bundleIdentifier(in: ipa) ?? "")
+        }
+        if let app = target {
             // 1) keep the download that is about to be installed
             let version = IPAValidation.shortVersion(in: ipa) ?? app.version ?? "unknown"
             let packageName = IPAValidation.plistValue(in: ipa, key: "CFBundleDisplayName")
@@ -1459,7 +1485,8 @@ class DownloadManager: NSObject, ObservableObject {
             archiveIPA(at: ipa, appName: packageName ?? app.name, version: version)
 
             // 2) keep the build that is about to be replaced (ipa first, then a full snapshot)
-            _ = backupCurrentIPABeforeUpdate(app)
+            let backedUp = backupCurrentIPABeforeUpdate(app)
+            Logger.shared.log("HandOff: app=\(app.name) ipaBackup=\(backedUp ? "ok" : "skipped")")
             if let folder = await snapshotCurrentBuild(app) {
                 retainBackup(bundlePath: folder.path,
                              appName: app.name,
@@ -1502,10 +1529,17 @@ class DownloadManager: NSObject, ObservableObject {
         guard let url = components?.url else { return false }
         isWaitingForExternalInstall = true
         Logger.shared.log("HandOff: opening LiveContainer for \(payload.lastPathComponent)")
-        UIApplication.shared.open(url, options: [:], completionHandler: nil)
+        UIApplication.shared.open(url, options: [:]) { ok in
+            if !ok {
+                Task { @MainActor in
+                    self.isWaitingForExternalInstall = false
+                    Logger.shared.error("HandOff: LiveContainer did not accept \(url.absoluteString)")
+                }
+            }
+        }
 
         // LC gives no callback, so watch the installed build until its version changes.
-        let targetBundleID = app?.bundleID ?? IPAValidation.bundleIdentifier(in: ipa)
+        let targetBundleID = target?.bundleID ?? IPAValidation.bundleIdentifier(in: ipa)
         if let targetBundleID {
             let oldVersion = installedApps.first(where: { $0.bundleID == targetBundleID })?.version
             watchInstalledVersion(for: targetBundleID, from: oldVersion)
@@ -1561,17 +1595,8 @@ class DownloadManager: NSObject, ObservableObject {
         if let bundle = (try? FileManager.default.attributesOfItem(atPath: plist.path)[.modificationDate]) as? Date {
             dates.append(bundle)
         }
-        // A manually copied .ipa in the download folder is also evidence of "I already have this
-        // build": use its date so a rolling-tag release does not look newer than what is on disk.
-        let files = (try? FileManager.default.contentsOfDirectory(at: currentDownloadFolder,
-                                                                 includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-        for file in files where file.pathExtension.lowercased() == "ipa" {
-            guard let bundleID = IPAValidation.bundleIdentifier(in: file), bundleID == app.bundleID else { continue }
-            if let version = IPAValidation.shortVersion(in: file), let installed = app.version, version != installed { continue }
-            if let date = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate {
-                dates.append(date)
-            }
-        }
+        // Only evidence of an *install*: a freshly downloaded .ipa must not look like an install,
+        // otherwise rolling-tag releases (same version, new build) are judged "already latest".
         return dates.max()
     }
 
@@ -1593,7 +1618,11 @@ class DownloadManager: NSObject, ObservableObject {
     @discardableResult
     func backupCurrentIPABeforeUpdate(_ app: LocalApp) -> Bool {
         guard backupIPABeforeUpdate else { return true }
-        guard let ipa = ipaInDownloads(matching: app) else { return false }
+        guard let ipa = ipaInDownloads(matching: app) else {
+            Logger.shared.log("Backup current ipa: \(app.name) skipped (no ipa in downloads)")
+            return false
+        }
+        Logger.shared.log("Backup current ipa: \(app.name) \(app.version ?? "?")")
         copyIPA(ipa, into: ipaCurrentBackupDirectory, appName: app.name,
                 version: app.version, keeping: max(1, backupIPACount))
         return true

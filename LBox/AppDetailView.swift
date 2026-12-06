@@ -246,8 +246,20 @@ struct DownloadButton: View {
         let installedVersion = downloadManager.getInstalledVersion(bundleID: app.bundleIdentifier)
         let localURL = downloadURL.flatMap { downloadManager.getLocalFile(for: $0) }
         let localVersion = localURL.flatMap { IPAValidation.shortVersion(in: $0) }
-        let pendingInstall = localURL != nil && (installedVersion == nil || localVersion != installedVersion)
-        let hasNewer = installedVersion.map { VersionText.isNewer(app.version, than: $0) } ?? false
+        let installedDate = downloadManager.installedApps
+            .first { $0.bundleID == app.bundleIdentifier }
+            .flatMap { downloadManager.installDate(for: $0) }
+        let releaseDate = app.versionDate.flatMap { ISO8601DateFormatter().date(from: $0) }
+        // Numeric versions compare by version; rolling tags ("nightly") compare by release date.
+        let hasNewer: Bool
+        if VersionText.isNumeric(app.version) {
+            hasNewer = installedVersion.map { VersionText.isNewer(app.version, than: $0) } ?? false
+        } else {
+            hasNewer = releaseDate.map { $0 > (installedDate ?? .distantPast).addingTimeInterval(60) } ?? false
+        }
+        // A downloaded build whose version never changes (rolling tags) is still installable.
+        let pendingInstall = localURL != nil
+            && (installedVersion == nil || localVersion != installedVersion || hasNewer)
         let status = downloadURL.flatMap { downloadManager.getStatus(for: $0) }
 
         HStack(spacing: 10) {
@@ -310,6 +322,8 @@ struct DownloadButton: View {
             Task {
                 let handedOff = await downloadManager.handOffToLiveContainer(localURL)
                 if handedOff {
+                    InstalledReleaseStore.shared.set(app.bundleIdentifier,
+                                                     publishedAt: app.versionDate.flatMap { ISO8601DateFormatter().date(from: $0) } ?? Date())
                     downloadManager.watchInstalledVersion(for: app.bundleIdentifier, from: nil)
                 }
             }

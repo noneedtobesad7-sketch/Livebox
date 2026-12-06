@@ -1298,6 +1298,9 @@ struct SettingsView: View {
                 .font(.caption).foregroundColor(.secondary)
             Text(L10n.t("快照目录：\(dm.storageRootDisplayName)/ipa_fullsnapshots", "Snapshots: \(dm.storageRootDisplayName)/ipa_fullsnapshots"))
                 .font(.caption).foregroundColor(.secondary)
+            Text(L10n.t("临时副本目录：\(dm.lcHandoffPathDisplay)",
+                        "Hand-off copies: \(dm.lcHandoffPathDisplay)"))
+                .font(.caption).foregroundColor(.secondary)
                 .font(.caption).foregroundColor(.secondary)
         }
     }

@@ -224,7 +224,8 @@ struct InstalledAppsView: View {
             // Rolling-tag releases carry a date, not a version. If that release is not newer than
             // what is installed, there is nothing to do - showing "Install" next to an old local
             // file would just restart the same build.
-            if let published = info.publishedAt,
+            if !VersionText.isNumeric(info.version),
+               let published = info.publishedAt,
                let installed = downloadManager.installDate(for: app),
                published <= installed.addingTimeInterval(60) {
                 return nil
