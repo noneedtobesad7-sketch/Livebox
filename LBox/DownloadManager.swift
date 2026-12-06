@@ -1390,6 +1390,16 @@ class DownloadManager: NSObject, ObservableObject {
                 }
                 newApps.append(LocalApp(name: name, bundleID: bundleID, version: version, url: file, iconURL: iconURL))
             }
+            // Livebox runs inside LiveContainer too; listing it would let it be scanned as
+            // "unbound" and bound to its own repository.
+            let selfBundle = Bundle.main.bundleIdentifier ?? "NNSAD.Livebox"
+            newApps.removeAll { $0.bundleID == selfBundle }
+            if GitHubProvenanceStore.shared.binding(for: selfBundle) != nil {
+                GitHubProvenanceStore.shared.removeBinding(for: selfBundle)
+            }
+            if GitHubSourceCenter.shared.candidate(for: selfBundle) != nil {
+                GitHubSourceCenter.shared.removeCandidate(for: selfBundle)
+            }
             self.installedApps = newApps
         } catch { self.installedApps = [] }
     }

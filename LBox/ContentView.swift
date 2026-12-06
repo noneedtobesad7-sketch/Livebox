@@ -29,6 +29,7 @@ struct ContentView: View {
     // Theme: "system" | "light" | "dark"
     @AppStorage("kAppTheme") private var appTheme = "system"
     @State private var lastAutoUpdateCheck: Date = .distantPast
+    @ObservedObject private var selfUpdate = SelfUpdateCenter.shared
     
     var body: some View {
         let content = ZStack {
@@ -36,12 +37,29 @@ struct ContentView: View {
                 .environmentObject(downloadManager)
             
             InAppNotificationView()
+                .alert(selfUpdateAlertTitle, isPresented: Binding(
+                    get: { SelfUpdateCenter.shared.result != nil },
+                    set: { if !$0 { SelfUpdateCenter.shared.dismiss() } }
+                )) {
+                    if case .update(let info)? = SelfUpdateCenter.shared.result {
+                        Button(L10n.t("打开下载页", "Open releases page")) {
+                            UIApplication.shared.open(info.pageURL)
+                            SelfUpdateCenter.shared.dismiss()
+                        }
+                        Button(L10n.t("稍后", "Later"), role: .cancel) { SelfUpdateCenter.shared.dismiss() }
+                    } else {
+                        Button(L10n.t("知道了", "OK"), role: .cancel) { SelfUpdateCenter.shared.dismiss() }
+                    }
+                } message: {
+                    Text(selfUpdateAlertMessage)
+                }
         }
         .environment(\.locale, effectiveLocale)
         .preferredColorScheme(preferredScheme)
         // L10n reads kAppLanguage directly, so rebuild the tree when it changes.
         .id(appLanguage)
         .task { await performInitialSetup() }
+        .task { await SelfUpdateCenter.shared.check(manual: false) }
         .onChange(of: viewModel.displayApps.count) { _ in viewModel.checkForUpdates(installedApps: downloadManager.installedApps) }
         .onChange(of: downloadManager.installedApps) { newApps in viewModel.checkForUpdates(installedApps: newApps) }
         .onChange(of: showSetupPicker) { isPresented in checkForPickerFailure(isPresented: isPresented) }
@@ -178,6 +196,43 @@ struct ContentView: View {
         showConflictAlert = true
     }
     
+    private var selfUpdateAlertTitle: String {
+        switch SelfUpdateCenter.shared.result {
+        case .update(let info)?:
+            return L10n.t("发现新版本 \(info.version)", "Livebox \(info.version) is available")
+        case .latest(let current)?:
+            return L10n.t("已是最新版本（\(current)）", "Up to date (\(current))")
+        case .failed(_)?:
+            return L10n.t("检查更新失败", "Update check failed")
+        case nil:
+            return ""
+        }
+    }
+
+    private var selfUpdateAlertMessage: String {
+        switch SelfUpdateCenter.shared.result {
+        case .update(let info)?:
+            let current = SelfUpdateChecker.currentVersion
+            let date: String
+            if let published = info.publishedAt {
+                let formatter = DateFormatter()
+                formatter.dateFormat = "yyyy-MM-dd"
+                formatter.timeZone = TimeZone(identifier: "UTC")
+                date = formatter.string(from: published)
+            } else {
+                date = "-"
+            }
+            return L10n.t("当前 \(current) → \(info.version)（发布于 \(date)）。请在 LiveContainer 里更新 Livebox：点击「打开下载页」下载新版本并了解版本改动。",
+                          "Livebox \(info.version) is available (\(current) → \(info.version), released \(date)). Update it in LiveContainer: tap “Open releases page” to download the new build and see what changed.")
+        case .latest(let current)?:
+            return L10n.t("当前 \(current)，没有发现新版本。", "You are on \(current); no newer release was found.")
+        case .failed(let reason)?:
+            return L10n.t("检查失败：\(reason)", "Check failed: \(reason)")
+        case nil:
+            return ""
+        }
+    }
+
     func performInitialSetup() async {
         if viewModel.displayApps.isEmpty && storeAutoRefresh && SourceRefresh.shouldRefresh(interval: TimeInterval(storeRefreshSeconds)) {
             SourceRefresh.markFetched()
@@ -1132,6 +1187,7 @@ struct SettingsView: View {
     @AppStorage("kAppTheme") private var appTheme = "system"
     @ObservedObject var github = GitHubSourceCenter.shared
     @ObservedObject var provenance = GitHubProvenanceStore.shared
+    @ObservedObject private var selfUpdate = SelfUpdateCenter.shared
     @State private var showFolderImporter = false
     @State private var folderPickError: String? = nil
     @State private var isPickingLiveContainer = false
@@ -1639,8 +1695,16 @@ struct SettingsView: View {
 
     @ViewBuilder private var aboutSection: some View {
                 Section("About") {
-                    Link(destination: URL(string: "https://github.com/noneedtobesad7-sketch/Livebox")!) {
-                        Text("Livebox \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0")")
+                    HStack {
+                        Link(destination: URL(string: "https://github.com/noneedtobesad7-sketch/Livebox")!) {
+                            Text("Livebox \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0")")
+                        }
+                        Spacer()
+                        Button(L10n.t("检查更新", "Check for Updates")) {
+                            Task { await SelfUpdateCenter.shared.check(manual: true) }
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(selfUpdate.isChecking)
                     }
                     Link(destination: URL(string: "https://github.com/Lolendor/LBox")!) {
                         Text("Based on LBox by Lolendor (MIT)")

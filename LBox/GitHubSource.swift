@@ -630,6 +630,10 @@ final class GitHubSourceCenter: ObservableObject {
         candidates.first(where: { $0.bundleID == bundleID })
     }
 
+    func removeCandidate(for bundleID: String) {
+        candidates.removeAll { $0.bundleID == bundleID }
+    }
+
     func confirmedSlug(for bundleID: String) -> String? {
         GitHubProvenanceStore.shared.confirmedSource(for: bundleID)?.slug
     }
