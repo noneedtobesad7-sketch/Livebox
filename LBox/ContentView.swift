@@ -1861,15 +1861,20 @@ private struct SourceGroupHeader: View {
 }
 
 struct RepoManagementView: View {
-    @Environment(\.editMode) private var editMode
     @ObservedObject var viewModel: AppStoreViewModel; let parentID: String?
     @ObservedObject private var externalLinks = ExternalLinkStore.shared
+    @ObservedObject private var provenance = GitHubProvenanceStore.shared
     @EnvironmentObject private var dm: DownloadManager
     @State private var showAdd = false; @State private var showCopyAlert = false; @State private var pendingCopyRepo: SavedRepo? = nil; @State private var copyMode: CopyMode = .json
     @State private var showRenameAlert = false; @State private var renameText = ""; @State private var pendingRenameRepo: SavedRepo? = nil; @State private var showMoveSheet = false; @State private var pendingMoveRepo: SavedRepo? = nil
+    @State private var isEditing = false
     enum CopyMode { case json, url }
     var displayedRepos: [SavedRepo] { viewModel.getRepos(in: parentID) }
     var isReadOnly: Bool { guard let pid = parentID, let parent = viewModel.getRepo(pid) else { return false }; return parent.isRemoteFolder }
+
+    /// Four visible rows per group; more scrolls inside the group.
+    private let rowHeight: CGFloat = 58
+    private func listHeight(_ count: Int) -> CGFloat { CGFloat(max(1, min(count, 4))) * rowHeight }
 
     private func isBoundFeed(_ repo: SavedRepo) -> Bool {
         repo.url?.lastPathComponent == "bound_feed.json"
@@ -1881,6 +1886,37 @@ struct RepoManagementView: View {
         displayedRepos.filter { !isBoundFeed($0) && !isExternalFeed($0) }
     }
     private var boundRepos: [SavedRepo] { displayedRepos.filter { isBoundFeed($0) } }
+    private struct BoundItem: Identifiable {
+        let id: String
+        let bound: BoundSource
+    }
+
+    private var boundSources: [BoundItem] {
+        provenance.sources
+            .filter { $0.value.state == .confirmed }
+            .sorted { lhs, rhs in
+                (lhs.value.appName ?? lhs.key)
+                    .localizedCaseInsensitiveCompare(rhs.value.appName ?? rhs.key) == .orderedAscending
+            }
+            .map { BoundItem(id: $0.key, bound: $0.value) }
+    }
+
+    private func installedName(_ bundleID: String) -> String? {
+        dm.installedApps.first(where: { $0.bundleID == bundleID })?.name
+    }
+
+    @ViewBuilder
+    private func appIcon(_ bundleID: String) -> some View {
+        if let app = dm.installedApps.first(where: { $0.bundleID == bundleID }),
+           let url = app.iconURL,
+           let data = try? Data(contentsOf: url),
+           let image = UIImage(data: data) {
+            Image(uiImage: image).resizable().frame(width: 32, height: 32).cornerRadius(7)
+        } else {
+            Image(systemName: "app.fill").resizable().frame(width: 30, height: 30)
+                .foregroundColor(.gray).cornerRadius(6)
+        }
+    }
 
     @ViewBuilder
     private func repoRow(_ repo: SavedRepo) -> some View {
@@ -1909,15 +1945,91 @@ struct RepoManagementView: View {
                 if !isReadOnly { Button(role: .destructive) { viewModel.deleteRepo(id: repo.id) } label: { Label(repo.isFolder ? "Delete Folder" : "Delete", systemImage: "trash") } }
             }
     }
+
+    @ViewBuilder
+    private func bindingRow(_ bundleID: String, _ bound: BoundSource) -> some View {
+        HStack(spacing: 10) {
+            appIcon(bundleID)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(installedName(bundleID) ?? bound.appName ?? bundleID)
+                    .lineLimit(1)
+                Text("https://github.com/\(bound.ref.slug)")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer()
+            Toggle("", isOn: Binding(
+                get: { provenance.sources[bundleID]?.state != .ignored },
+                set: { on in
+                    provenance.setState(on ? .confirmed : .ignored, for: bundleID)
+                    Task {
+                        await BoundSourceFeed.sync(viewModel: viewModel,
+                                                   installedApps: dm.installedApps,
+                                                   force: true)
+                    }
+                }
+            )).labelsHidden()
+        }
+        .frame(height: rowHeight)
+    }
+
+    @ViewBuilder
+    private func externalRow(_ link: ExternalLink) -> some View {
+        HStack(spacing: 10) {
+            appIcon(link.bundleID)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(installedName(link.bundleID) ?? link.appName)
+                    .lineLimit(1)
+                Text(link.url)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer()
+            Toggle("", isOn: Binding(
+                get: { externalLinks.links[link.bundleID]?.state == .active },
+                set: { on in
+                    guard var current = externalLinks.links[link.bundleID] else { return }
+                    current.state = on ? .active : .ignored
+                    externalLinks.set(current)
+                    Task {
+                        await ExternalSourceFeed.sync(viewModel: viewModel,
+                                                      installedApps: dm.installedApps)
+                    }
+                }
+            )).labelsHidden()
+        }
+        .frame(height: rowHeight)
+    }
+
+    @ViewBuilder
+    private func editable<Content: View>(onDelete: @escaping () -> Void,
+                                         @ViewBuilder content: () -> Content) -> some View {
+        HStack(spacing: 8) {
+            if isEditing {
+                Button(role: .destructive) {
+                    withAnimation { onDelete() }
+                } label: {
+                    Image(systemName: "minus.circle.fill").foregroundColor(.red)
+                }
+                .buttonStyle(.plain)
+            }
+            content()
+        }
+    }
+
+    private func unbind(_ bundleID: String) {
+        provenance.removeBinding(for: bundleID)
+        Task {
+            await BoundSourceFeed.sync(viewModel: viewModel, installedApps: dm.installedApps, force: true)
+        }
+    }
+
     private var fileSourceSummary: String {
         let sources = fileSourceRepos.reduce(0) { $0 + $1.totalRepoCount }
         let apps = fileSourceRepos.reduce(0) { $0 + appCount(of: $1) }
         return L10n.t("\(sources) 个源 · \(apps) 个应用", "\(sources) sources · \(apps) apps")
-    }
-
-    private var boundSummary: String {
-        let apps = boundRepos.reduce(0) { $0 + appCount(of: $1) }
-        return L10n.t("\(apps) 个应用", "\(apps) apps")
     }
 
     private var boundFeedPath: String? {
@@ -1925,7 +2037,6 @@ struct RepoManagementView: View {
         return "file://" + url.path
     }
 
-    /// The external links feed is written by the external-link feature; show where it will live.
     private var externalFeedPath: String {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return "file://" + dir.appendingPathComponent("external_feed.json").path
@@ -1940,14 +2051,22 @@ struct RepoManagementView: View {
         List {
             if parentID == nil {
                 Section {
-                    ForEach(fileSourceRepos) { repo in
-                        repoRow(repo)
-                    }
-                    .onDelete { offsets in
-                        if isReadOnly { return }
-                        offsets.forEach { index in
-                            if index < fileSourceRepos.count { viewModel.deleteRepo(id: fileSourceRepos[index].id) }
+                    if fileSourceRepos.isEmpty {
+                        Text(L10n.t("还没有源", "No sources yet"))
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                            .frame(height: rowHeight)
+                    } else {
+                        ScrollView(.vertical, showsIndicators: true) {
+                            LazyVStack(spacing: 0) {
+                                ForEach(fileSourceRepos) { repo in
+                                    editable(onDelete: { viewModel.deleteRepo(id: repo.id) }) {
+                                        repoRow(repo).frame(height: rowHeight)
+                                    }
+                                }
+                            }
                         }
+                        .frame(height: listHeight(fileSourceRepos.count))
                     }
                 } header: {
                     SourceGroupHeader(
@@ -1956,25 +2075,27 @@ struct RepoManagementView: View {
                     )
                 }
                 Section {
-                    if boundRepos.isEmpty {
+                    if boundSources.isEmpty {
                         Text(L10n.t("还没有绑定", "No bindings yet"))
                             .font(.footnote)
                             .foregroundColor(.secondary)
+                            .frame(height: rowHeight)
                     } else {
-                        ForEach(boundRepos) { repo in
-                            repoRow(repo)
-                        }
-                        .onDelete { offsets in
-                            if isReadOnly { return }
-                            offsets.forEach { index in
-                                if index < boundRepos.count { viewModel.deleteRepo(id: boundRepos[index].id) }
+                        ScrollView(.vertical, showsIndicators: true) {
+                            LazyVStack(spacing: 0) {
+                                ForEach(boundSources, id: \.id) { item in
+                                    editable(onDelete: { unbind(item.id) }) {
+                                        bindingRow(item.id, item.bound)
+                                    }
+                                }
                             }
                         }
+                        .frame(height: listHeight(boundSources.count))
                     }
                 } header: {
                     SourceGroupHeader(
                         title: L10n.t("我的绑定", "My bindings"),
-                        summary: boundSummary,
+                        summary: L10n.t("\(boundSources.count) 个应用", "\(boundSources.count) apps"),
                         path: boundFeedPath
                     )
                 }
@@ -1983,32 +2104,24 @@ struct RepoManagementView: View {
                         Text(L10n.t("还没有外链", "No external links yet"))
                             .font(.footnote)
                             .foregroundColor(.secondary)
+                            .frame(height: rowHeight)
                     } else {
-                        ForEach(externalLinks.activeLinks) { link in
-                            HStack(spacing: 10) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(link.appName)
-                                    Text(link.url)
-                                        .font(.caption)
-                                        .foregroundColor(.secondary)
-                                        .lineLimit(1)
-                                }
-                                Spacer()
-                                if let version = link.version {
-                                    Text("v\(version)")
-                                        .font(.caption)
-                                        .foregroundColor(.secondary)
-                                }
-                            }
-                            .contextMenu {
-                                Button(role: .destructive) {
-                                    externalLinks.remove(bundleID: link.bundleID)
-                                    Task { await ExternalSourceFeed.sync(viewModel: viewModel, installedApps: dm.installedApps) }
-                                } label: {
-                                    Label(L10n.t("解绑", "Unbind"), systemImage: "trash")
+                        ScrollView(.vertical, showsIndicators: true) {
+                            LazyVStack(spacing: 0) {
+                                ForEach(externalLinks.activeLinks) { link in
+                                    editable(onDelete: {
+                                        externalLinks.remove(bundleID: link.bundleID)
+                                        Task {
+                                            await ExternalSourceFeed.sync(viewModel: viewModel,
+                                                                          installedApps: dm.installedApps)
+                                        }
+                                    }) {
+                                        externalRow(link)
+                                    }
                                 }
                             }
                         }
+                        .frame(height: listHeight(externalLinks.activeLinks.count))
                     }
                 } header: {
                     SourceGroupHeader(
@@ -2030,15 +2143,13 @@ struct RepoManagementView: View {
             }
         }
         .navigationTitle(L10n.t("管理源", "Manage sources"))
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .navigationBarTrailing) { HStack {
                     if !isReadOnly {
-                        Button(editMode?.wrappedValue == .active ? L10n.t("完成", "Done") : L10n.t("编辑", "Edit")) {
-                            var transaction = Transaction()
-                            transaction.disablesAnimations = true
-                            withTransaction(transaction) {
-                                editMode?.wrappedValue = (editMode?.wrappedValue == .active) ? .inactive : .active
-                            }
+                        Button(isEditing ? L10n.t("完成", "Done") : "−") {
+                            withAnimation { isEditing.toggle() }
                         }
+                        .font(.title3.weight(.semibold))
                         Button(action: { showAdd = true }) { Image(systemName: "plus") }
                     }
                 } } }
@@ -2051,8 +2162,160 @@ struct RepoManagementView: View {
         guard let repo = pendingCopyRepo else { return }; if copyMode == .json { if let s = viewModel.exportSingleRepoJSON(repo, onlyEnabled: !all) { UIPasteboard.general.string = s } } else { UIPasteboard.general.string = repo.allURLs(onlyEnabled: !all) }; pendingCopyRepo = nil
     }
 }
+
 struct MoveRepoSheet: View { let itemToMove: SavedRepo; @ObservedObject var viewModel: AppStoreViewModel; @Environment(\.dismiss) var dismiss; var body: some View { NavigationStack { List { Button { viewModel.moveRepo(id: itemToMove.id, toParentId: nil); dismiss() } label: { HStack { Image(systemName: "house.fill"); Text("Root") } }; Section("Folders") { ForEach(viewModel.getFolderTargets(excludingId: itemToMove.id)) { folder in Button { viewModel.moveRepo(id: itemToMove.id, toParentId: folder.id); dismiss() } label: { HStack { Image(systemName: "folder"); Text(folder.name) } } } } }.navigationTitle("Move to...").toolbar { Button("Cancel") { dismiss() } } } } }
-struct AddRepoSheet: View { @ObservedObject var viewModel: AppStoreViewModel; let parentID: String?; @Environment(\.dismiss) var dismiss; @State private var mode = 0; @State private var textInput = ""; @State private var folderName = ""; @State private var folderLink = ""; var body: some View { NavigationStack { Form { Picker("Add", selection: $mode) { Text("Sources").tag(0); Text("Folder").tag(1) }.pickerStyle(.segmented); if mode == 0 { Section(header: Text("URLs (One per line)")) { TextEditor(text: $textInput).frame(height: 150).autocorrectionDisabled().textInputAutocapitalization(.never); Button("Paste from Clipboard") { if let s = UIPasteboard.general.string { textInput = s } } } } else { Section(header: Text("New Folder")) { TextField("Name", text: $folderName); TextField("Link URL (Optional)", text: $folderLink).autocorrectionDisabled().textInputAutocapitalization(.never).keyboardType(.URL) }; Section(footer: Text("If a link is provided, this folder will automatically populate with repositories from that URL (one per line).")) { EmptyView() } } }.navigationTitle("Add").toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }; ToolbarItem(placement: .confirmationAction) { Button("Save") { if mode == 0 { let lines = textInput.components(separatedBy: .newlines); for line in lines { let t = line.trimmingCharacters(in: .whitespacesAndNewlines); if !t.isEmpty { let fixed = (!t.lowercased().hasPrefix("http") ? "https://" + t : t); if let u = URL(string: fixed) { viewModel.addRepo(url: u, parentID: parentID) } } } } else { let link = folderLink.trimmingCharacters(in: .whitespacesAndNewlines); var finalName = folderName.trimmingCharacters(in: .whitespacesAndNewlines); if finalName.isEmpty && !link.isEmpty { finalName = link; if finalName.lowercased().hasPrefix("https://") { finalName = String(finalName.dropFirst(8)) } else if finalName.lowercased().hasPrefix("http://") { finalName = String(finalName.dropFirst(7)) } }; if !finalName.isEmpty { let url = link.isEmpty ? nil : URL(string: (!link.lowercased().hasPrefix("http") ? "https://" + link : link)); viewModel.addFolder(name: finalName, parentID: parentID, repoListURL: url) } }; dismiss() } } } } } }
+struct AddRepoSheet: View {
+    @ObservedObject var viewModel: AppStoreViewModel
+    @EnvironmentObject private var dm: DownloadManager
+    let parentID: String?
+    @Environment(\.dismiss) var dismiss
+
+    enum Target: String, CaseIterable, Identifiable {
+        case sources
+        case bindings
+        case links
+        var id: String { rawValue }
+    }
+
+    @State private var target: Target = .sources
+    @State private var mode = 0
+    @State private var textInput = ""
+    @State private var folderName = ""
+    @State private var folderLink = ""
+
+    private var trimmedInput: String {
+        textInput.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var saveDisabled: Bool {
+        switch target {
+        case .sources:
+            if mode == 0 { return trimmedInput.isEmpty }
+            return folderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && folderLink.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .bindings, .links:
+            return trimmedInput.isEmpty
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Picker("", selection: $target) {
+                        Text(L10n.t("我的源文件", "My sources")).tag(Target.sources)
+                        Text(L10n.t("我的绑定", "My bindings")).tag(Target.bindings)
+                        Text(L10n.t("我的外链", "My external links")).tag(Target.links)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                }
+
+                switch target {
+                case .sources:
+                    Picker("Add", selection: $mode) {
+                        Text("Sources").tag(0)
+                        Text("Folder").tag(1)
+                    }
+                    .pickerStyle(.segmented)
+                    if mode == 0 {
+                        Section(header: Text("URLs (One per line)")) {
+                            TextEditor(text: $textInput).frame(height: 150).autocorrectionDisabled().textInputAutocapitalization(.never)
+                            Button("Paste from Clipboard") {
+                                if let s = UIPasteboard.general.string { textInput = s }
+                            }
+                        }
+                    } else {
+                        Section(header: Text("New Folder")) {
+                            TextField("Name", text: $folderName)
+                            TextField("Link URL (Optional)", text: $folderLink).autocorrectionDisabled().textInputAutocapitalization(.never).keyboardType(.URL)
+                        }
+                        Section(footer: Text("If a link is provided, this folder will automatically populate with repositories from that URL (one per line).")) { EmptyView() }
+                    }
+                case .bindings:
+                    Section(header: Text(L10n.t("绑定 JSON", "Bindings JSON"))) {
+                        TextEditor(text: $textInput).frame(height: 180).autocorrectionDisabled().textInputAutocapitalization(.never)
+                        Button("Paste from Clipboard") {
+                            if let s = UIPasteboard.general.string { textInput = s }
+                        }
+                    }
+                    Section {
+                        Text(L10n.t("按 bundle ID 覆盖现有绑定，保留状态与置信度。",
+                                    "Overwrites existing bindings by bundle ID, keeping state and confidence."))
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                case .links:
+                    Section(header: Text(L10n.t("外链 JSON", "External links JSON"))) {
+                        TextEditor(text: $textInput).frame(height: 180).autocorrectionDisabled().textInputAutocapitalization(.never)
+                        Button("Paste from Clipboard") {
+                            if let s = UIPasteboard.general.string { textInput = s }
+                        }
+                    }
+                    Section {
+                        Text(L10n.t("按 bundle ID 覆盖；导入后会重新检测链接。",
+                                    "Overwrites by bundle ID; links are re-checked after importing."))
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                }
+            }
+            .navigationTitle("Add")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        save()
+                        dismiss()
+                    }
+                    .disabled(saveDisabled)
+                }
+            }
+        }
+    }
+
+    private func save() {
+        switch target {
+        case .sources:
+            if mode == 0 {
+                let lines = textInput.components(separatedBy: .newlines)
+                for line in lines {
+                    let t = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !t.isEmpty {
+                        let fixed = (!t.lowercased().hasPrefix("http") ? "https://" + t : t)
+                        if let u = URL(string: fixed) { viewModel.addRepo(url: u, parentID: parentID) }
+                    }
+                }
+            } else {
+                let link = folderLink.trimmingCharacters(in: .whitespacesAndNewlines)
+                var finalName = folderName.trimmingCharacters(in: .whitespacesAndNewlines)
+                if finalName.isEmpty && !link.isEmpty {
+                    finalName = link
+                    if finalName.lowercased().hasPrefix("https://") {
+                        finalName = String(finalName.dropFirst(8))
+                    } else if finalName.lowercased().hasPrefix("http://") {
+                        finalName = String(finalName.dropFirst(7))
+                    }
+                }
+                if !finalName.isEmpty {
+                    let url = link.isEmpty ? nil : URL(string: (!link.lowercased().hasPrefix("http") ? "https://" + link : link))
+                    viewModel.addFolder(name: finalName, parentID: parentID, repoListURL: url)
+                }
+            }
+        case .bindings:
+            GitHubSourceCenter.shared.importBindingsJSON(textInput)
+        case .links:
+            ExternalLinkStore.shared.importJSON(textInput)
+            Task {
+                await ExternalSourceFeed.sync(viewModel: viewModel, installedApps: dm.installedApps)
+            }
+        }
+    }
+}
+
 struct ShareSheet: UIViewControllerRepresentable { let activityItems: [Any]; func makeUIViewController(context: Context) -> UIActivityViewController { UIActivityViewController(activityItems: activityItems, applicationActivities: nil) }; func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {} }
 
 
