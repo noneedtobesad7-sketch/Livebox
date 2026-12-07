@@ -1474,12 +1474,14 @@ class DownloadManager: NSObject, ObservableObject {
         return dir
     }
     
-    /// Read-only location shown in Settings: `<LiveContainer folder>/LCBoxInstall`.
+    /// Read-only location shown in Settings.
+    ///
+    /// The real value is a sandbox URL (`/private/var/mobile/Containers/Data/Application/<UUID>/
+    /// Documents/LCBoxInstall`); the UUID is the container iOS handed to LiveContainer, so it is
+    /// long and meaningless to the user. Show the path as it appears in Files instead.
     var lcHandoffPathDisplay: String {
-        guard let dir = lcHandoffDirectory else { return L10n.t("未设置", "Not set") }
-        let home = NSHomeDirectory()
-        let path = dir.path
-        return path.hasPrefix(home) ? "~" + path.dropFirst(home.count) : path
+        guard customLiveContainerFolder != nil else { return L10n.t("未设置", "Not set") }
+        return "LiveContainer/LCBoxInstall"
     }
 
     /// Opens LiveContainer's install flow for this .ipa.

@@ -112,7 +112,6 @@ struct InstalledAppsView: View {
     @State private var filter: AppsFilter = .all
     @State private var searchText = ""
     @State private var showAllSources = false
-    @State private var showExternalSheet = false
     @State private var bindTarget: LocalApp? = nil
     @State private var pendingInstall: PendingInstall? = nil
     @State private var manualTarget: LocalApp? = nil
@@ -275,11 +274,13 @@ struct InstalledAppsView: View {
                     countBar
                     Spacer(minLength: 0)
                 }
+                .padding(.horizontal)
                 segmented
                 searchRow
                 content
             }
             .navigationTitle(Text(L10n.t("我的应用", "My Apps")))
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     if filter == .all {
@@ -300,7 +301,7 @@ struct InstalledAppsView: View {
                         .disabled(isScanning)
                     } else if filter == .external {
                         Button(isScanning ? L10n.t("刷新中…", "Refreshing…") : L10n.t("刷新外链", "Refresh links")) {
-                            Task { await refreshExternalLinks(openSheet: true) }
+                            Task { await refreshExternalLinks() }
                         }
                         .disabled(isScanning)
                     } else if filter == .source {
@@ -387,9 +388,6 @@ struct InstalledAppsView: View {
             .sheet(item: $bindTarget) { app in
                 SourceConfirmationSheet(bundleIDFilter: app.bundleID)
             }
-            .sheet(isPresented: $showExternalSheet) {
-                ExternalLinksSheet(installedApps: downloadManager.installedApps, viewModel: viewModel)
-            }
             .sheet(item: $manualTarget) { app in
                 ManualSourceSheet(app: app, viewModel: viewModel)
             }
@@ -466,32 +464,32 @@ struct InstalledAppsView: View {
     private var countBar: some View {
         HStack(spacing: 10) {
             Text(L10n.t("应用数量：\(segmentApps.count)", "Apps: \(segmentApps.count)"))
-                .font(.footnote.weight(.medium))
+                .font(.subheadline.weight(.semibold))
             if filter == .unbound {
                 if didScanSources {
                     let unknown = max(0, unboundApps.count - unboundWithCandidate.count)
                     if unknown > 0 {
                         Text(L10n.t("未知：\(unknown)", "Unknown: \(unknown)"))
-                            .font(.footnote).foregroundColor(.secondary)
+                            .font(.subheadline).foregroundColor(.secondary)
                     }
                     if unboundWithCandidate.count > 0 {
                         Text(L10n.t("待确认：\(unboundWithCandidate.count)", "To confirm: \(unboundWithCandidate.count)"))
-                            .font(.footnote).foregroundColor(.orange)
+                            .font(.subheadline).foregroundColor(.orange)
                     }
                 }
             } else if didCheckUpdates {
                 if pendingUpdateCount > 0 {
                     Text(L10n.t("待更新：\(pendingUpdateCount)", "Updates: \(pendingUpdateCount)"))
-                        .font(.footnote).foregroundColor(.blue)
+                        .font(.subheadline).foregroundColor(.blue)
                 }
                 if pendingInstallCount > 0 {
                     Text(L10n.t("待安装：\(pendingInstallCount)", "To install: \(pendingInstallCount)"))
-                        .font(.footnote).foregroundColor(.green)
+                        .font(.subheadline).foregroundColor(.green)
                 }
             }
         }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 6)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
         .background(Capsule().fill(Color(uiColor: .secondarySystemBackground)))
         .fixedSize()
     }
@@ -634,6 +632,25 @@ struct InstalledAppsView: View {
                         onManualBind: { manualTarget = $0 }
                     )
                     .listRowBackground(Color.clear)
+                    .contextMenu {
+                        if filter == .external,
+                           let link = ExternalLinkStore.shared.binding(for: app.bundleID) {
+                            Button {
+                                ExternalLinkStore.shared.remove(bundleID: app.bundleID)
+                                Task {
+                                    await ExternalSourceFeed.sync(viewModel: viewModel,
+                                                                  installedApps: downloadManager.installedApps)
+                                }
+                            } label: {
+                                Label(L10n.t("解绑", "Unbind"), systemImage: "trash")
+                            }
+                            Button {
+                                if let url = URL(string: link.url) { UIApplication.shared.open(url) }
+                            } label: {
+                                Label(L10n.t("打开链接", "Open link"), systemImage: "safari")
+                            }
+                        }
+                    }
                 }
             }
             .listStyle(.plain)
@@ -996,13 +1013,12 @@ struct InstalledAppsView: View {
         boundApps.filter { github.update(for: $0.bundleID) != nil }.count
     }
 
-    private func refreshExternalLinks(openSheet: Bool) async {
+    private func refreshExternalLinks() async {
         isScanning = true
         defer { isScanning = false }
         let summary = await ExternalLinkChecker.refreshAll(installedApps: downloadManager.installedApps)
         await ExternalSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps)
         didCheckUpdates = true
-        if openSheet { showExternalSheet = true }
 
         if summary.checked == 0 {
             NotificationManager.shared.show(

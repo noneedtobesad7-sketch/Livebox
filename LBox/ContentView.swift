@@ -900,6 +900,7 @@ struct DirectDownloadView: View {
                                 }
                             }
                         })
+                        .frame(height: 56)
                     }
                             .onDelete { idx in idx.forEach { downloadManager.deleteFile(activeFiles[$0]) } }
                         }
@@ -1598,7 +1599,7 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var repositoriesSection: some View {
-                Section(L10n.t("源管理", "Source management")) {
+                Section(L10n.t("IPA源", "IPA sources")) {
                     NavigationLink(L10n.t("管理源", "Manage sources")) { RepoManagementView(viewModel: viewModel, parentID: nil) }
                     Picker("Sort Repos By", selection: $viewModel.repoSortOrder) {
                         ForEach(RepoSortOption.allCases) { option in
@@ -2354,6 +2355,12 @@ struct ManualSourceSheet: View {
     @State private var externalHead: ExternalLinkChecker.HeadInfo? = nil
     @State private var externalChecking = false
     @State private var externalError = ""
+    @State private var bindMode: BindMode = .github
+
+    enum BindMode: Equatable {
+        case github
+        case external
+    }
 
     private var externalURLCandidate: URL? {
         let trimmed = externalURL.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2370,106 +2377,114 @@ struct ManualSourceSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("GitHub Link") {
-                    TextField("https://github.com/owner/repo", text: $link)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                        .keyboardType(.URL)
-                    
-                    if let ref = parsedRef {
-                        Text("Detected \(ref.slug)")
-                            .font(.caption)
-                            .foregroundColor(.green)
-                    } else if !link.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Text("Unrecognised repository. Paste a github.com/owner/repo link, a release link, or owner/repo.")
-                            .font(.caption)
-                            .foregroundColor(.orange)
-                    }
-                }
-                
-                Section("Preview") {
-                    if isPreviewing {
-                        HStack(spacing: 8) {
-                            ProgressView()
-                            Text("Checking…")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                    } else if !previewError.isEmpty {
-                        Text(previewError)
-                            .font(.caption)
-                            .foregroundColor(.orange)
-                            .fixedSize(horizontal: false, vertical: true)
-                    } else if let preview {
-                        Text("Latest v\(preview.version)" + (preview.isPrerelease ? " · pre-release" : ""))
-                            .font(.subheadline)
-                        if let assetName = preview.assetName {
-                            Text(assetName)
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                        if let published = preview.publishedAt {
-                            Text(Self.previewDate.string(from: published))
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                    } else {
-                        Text("Paste a link to preview")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                }
-                
-                Section(L10n.t("外部 ipa 直链", "External .ipa URL")) {
-                    TextField("https://example.com/app.ipa", text: $externalURL)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                        .keyboardType(.URL)
-                    if externalChecking {
-                        HStack(spacing: 8) {
-                            ProgressView()
-                            Text(L10n.t("检查链接…", "Checking the link…"))
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                    } else if !externalError.isEmpty {
-                        Text(externalError)
-                            .font(.caption)
-                            .foregroundColor(.orange)
-                    } else if let head = externalHead {
-                        if let size = head.size {
-                            Text(L10n.t("文件大小：\(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))",
-                                        "Size: \(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))"))
-                                .font(.caption)
-                        }
-                        Text(L10n.t("最后修改：\(head.lastModified ?? "-")", "Last-Modified: \(head.lastModified ?? "-")"))
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                        Text(L10n.t("可解析版本：\(ExternalLinkChecker.version(from: externalURL) ?? L10n.t("未知", "unknown"))",
-                                    "Version in file name: \(ExternalLinkChecker.version(from: externalURL) ?? "-")"))
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                    Button(L10n.t("绑定外链", "Bind external link")) {
-                        bindExternal()
-                    }
-                    .disabled(externalURLCandidate == nil || externalChecking)
-                    Text(L10n.t("直链只能检测同一个 URL 上的文件是否变化。如果作者换文件名发版，这里发现不了。需要版本发现请尝试更换直链，或者自行下载。",
-                                "A direct link can only detect changes to the same URL. If the author ships under a new file name, this cannot see it. Try another link or download it yourself."))
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                    if center.confirmedSlug(for: app.bundleID) != nil {
-                        Text(L10n.t("这个 App 已用 GitHub 绑定，外链只在 GitHub 检查失败时作为兜底。",
-                                    "This app is already bound to GitHub; the external link is only a fallback."))
-                            .font(.caption2)
-                            .foregroundColor(.orange)
+                Section {
+                    HStack(spacing: 8) {
+                        bindModeButton(.github, L10n.t("GitHub 链接", "GitHub link"))
+                        bindModeButton(.external, L10n.t("外部 IPA 直链", "External .ipa URL"))
                     }
                 }
 
-                Section {
-                    Text("Updates for \(app.name) will only be checked against this GitHub repository, and you won't be asked again.")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
+                if bindMode == .github {
+                    Section {
+                        TextField("https://github.com/owner/repo", text: $link)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                            .keyboardType(.URL)
+
+                        if let ref = parsedRef {
+                            Text("Detected \(ref.slug)")
+                                .font(.caption)
+                                .foregroundColor(.green)
+                        } else if !link.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Text("Unrecognised repository. Paste a github.com/owner/repo link, a release link, or owner/repo.")
+                                .font(.caption)
+                                .foregroundColor(.orange)
+                        }
+                    }
+
+                    Section(header: Text("Preview")) {
+                        if isPreviewing {
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                Text("Checking…")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                        } else if !previewError.isEmpty {
+                            Text(previewError)
+                                .font(.caption)
+                                .foregroundColor(.orange)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else if let preview {
+                            Text("Latest v\(preview.version)" + (preview.isPrerelease ? " · pre-release" : ""))
+                                .font(.subheadline)
+                            if let assetName = preview.assetName {
+                                Text(assetName)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                            if let published = preview.publishedAt {
+                                Text(Self.previewDate.string(from: published))
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                        } else {
+                            Text("Paste a link to preview")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+
+                    Section {
+                        Text("Updates for \(app.name) will only be checked against this GitHub repository, and you won't be asked again.")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                } else {
+                    Section {
+                        TextField("https://example.com/app.ipa", text: $externalURL)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                            .keyboardType(.URL)
+                        if externalChecking {
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                Text(L10n.t("检查链接…", "Checking the link…"))
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                        } else if !externalError.isEmpty {
+                            Text(externalError)
+                                .font(.caption)
+                                .foregroundColor(.orange)
+                        } else if let head = externalHead {
+                            if let size = head.size {
+                                Text(L10n.t("文件大小：\(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))",
+                                            "Size: \(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))"))
+                                    .font(.caption)
+                            }
+                            Text(L10n.t("最后修改：\(head.lastModified ?? "-")", "Last-Modified: \(head.lastModified ?? "-")"))
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                            Text(L10n.t("可解析版本：\(ExternalLinkChecker.version(from: externalURL) ?? L10n.t("未知", "unknown"))",
+                                        "Version in file name: \(ExternalLinkChecker.version(from: externalURL) ?? "-")"))
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+
+                    Section {
+                        Text(L10n.t("直链只能检测同一个 URL 上的文件是否变化。如果作者换文件名发版，这里发现不了。需要版本发现请尝试更换直链，或者自行下载。",
+                                    "A direct link can only detect changes to the same URL. If the author ships under a new file name, this cannot see it. Try another link or download it yourself."))
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                        if center.confirmedSlug(for: app.bundleID) != nil {
+                            Text(L10n.t("这个 App 已用 GitHub 绑定，外链只在 GitHub 检查失败时作为兜底。",
+                                        "This app is already bound to GitHub; the external link is only a fallback."))
+                                .font(.caption2)
+                                .foregroundColor(.orange)
+                        }
+                    }
                 }
             }
             .navigationTitle(L10n.t("手动绑定", "Manual binding"))
@@ -2480,13 +2495,20 @@ struct ManualSourceSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Bind") {
-                        guard let ref = parsedRef else { return }
-                        Task {
-                            await center.bindManually(bundleID: app.bundleID, ref: ref)
-                            dismiss()
+                        switch bindMode {
+                        case .github:
+                            guard let ref = parsedRef else { return }
+                            Task {
+                                await center.bindManually(bundleID: app.bundleID, ref: ref)
+                                dismiss()
+                            }
+                        case .external:
+                            bindExternal()
                         }
                     }
-                    .disabled(parsedRef == nil)
+                    .disabled(bindMode == .github
+                              ? parsedRef == nil
+                              : (externalURLCandidate == nil || externalChecking))
                 }
             }
             .onChange(of: link) { _ in
@@ -2507,7 +2529,24 @@ struct ManualSourceSheet: View {
             }
         }
     }
-    
+
+    private func bindModeButton(_ mode: BindMode, _ title: String) -> some View {
+        Button {
+            bindMode = mode
+        } label: {
+            Text(title)
+                .font(.subheadline.weight(bindMode == mode ? .semibold : .regular))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 7)
+                .background(bindMode == mode
+                            ? Color.accentColor.opacity(0.18)
+                            : Color(uiColor: .secondarySystemBackground))
+                .foregroundColor(bindMode == mode ? Color.accentColor : Color.primary)
+                .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
     private func refreshExternalHead() async {
         guard let url = externalURLCandidate else {
             externalHead = nil
