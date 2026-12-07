@@ -1893,12 +1893,18 @@ struct RepoManagementView: View {
 
     private var boundSources: [BoundItem] {
         provenance.sources
-            .filter { $0.value.state == .confirmed }
+            .filter { $0.value.state != .pending }
             .sorted { lhs, rhs in
                 (lhs.value.appName ?? lhs.key)
                     .localizedCaseInsensitiveCompare(rhs.value.appName ?? rhs.key) == .orderedAscending
             }
             .map { BoundItem(id: $0.key, bound: $0.value) }
+    }
+
+    private var allExternalLinks: [ExternalLink] {
+        externalLinks.links.values.sorted {
+            $0.appName.localizedCaseInsensitiveCompare($1.appName) == .orderedAscending
+        }
     }
 
     private func installedName(_ bundleID: String) -> String? {
@@ -1952,6 +1958,7 @@ struct RepoManagementView: View {
             appIcon(bundleID)
             VStack(alignment: .leading, spacing: 2) {
                 Text(installedName(bundleID) ?? bound.appName ?? bundleID)
+                    .foregroundColor(provenance.sources[bundleID]?.state == .ignored ? .secondary : .primary)
                     .lineLimit(1)
                 Text("https://github.com/\(bound.ref.slug)")
                     .font(.caption)
@@ -1960,7 +1967,7 @@ struct RepoManagementView: View {
             }
             Spacer()
             Toggle("", isOn: Binding(
-                get: { provenance.sources[bundleID]?.state != .ignored },
+                get: { provenance.sources[bundleID]?.state == .confirmed },
                 set: { on in
                     provenance.setState(on ? .confirmed : .ignored, for: bundleID)
                     Task {
@@ -1980,6 +1987,7 @@ struct RepoManagementView: View {
             appIcon(link.bundleID)
             VStack(alignment: .leading, spacing: 2) {
                 Text(installedName(link.bundleID) ?? link.appName)
+                    .foregroundColor(link.state == .ignored ? .secondary : .primary)
                     .lineLimit(1)
                 Text(link.url)
                     .font(.caption)
@@ -2100,7 +2108,7 @@ struct RepoManagementView: View {
                     )
                 }
                 Section {
-                    if externalLinks.activeLinks.isEmpty {
+                    if allExternalLinks.isEmpty {
                         Text(L10n.t("还没有外链", "No external links yet"))
                             .font(.footnote)
                             .foregroundColor(.secondary)
@@ -2108,7 +2116,7 @@ struct RepoManagementView: View {
                     } else {
                         ScrollView(.vertical, showsIndicators: true) {
                             LazyVStack(spacing: 0) {
-                                ForEach(externalLinks.activeLinks) { link in
+                                ForEach(allExternalLinks) { link in
                                     editable(onDelete: {
                                         externalLinks.remove(bundleID: link.bundleID)
                                         Task {
@@ -2121,7 +2129,7 @@ struct RepoManagementView: View {
                                 }
                             }
                         }
-                        .frame(height: listHeight(externalLinks.activeLinks.count))
+                        .frame(height: listHeight(allExternalLinks.count))
                     }
                 } header: {
                     SourceGroupHeader(
