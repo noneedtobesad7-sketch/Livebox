@@ -1216,7 +1216,12 @@ class AppStoreViewModel: ObservableObject {
             
             var updatedRepo = repo
             updatedRepo.name = decoded.name
-            if let bestIcon = decoded.bestIconURL { updatedRepo.iconURL = bestIcon }
+            if let bestIcon = decoded.bestIconURL {
+                updatedRepo.iconURL = bestIcon
+            } else if let appIcon = decoded.apps.first(where: { ($0.iconURL ?? "").isEmpty == false })?.iconURL {
+                // Some sources (apps.altstore.io) only declare icons per app, never for the source.
+                updatedRepo.iconURL = appIcon
+            }
             updatedRepo.appCount = decoded.apps.count
             updatedRepo.fetchStatus = .success
             updatedRepo.cachedApps = apps

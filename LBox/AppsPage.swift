@@ -281,9 +281,12 @@ struct InstalledAppsView: View {
                 searchRow
                 content
             }
-            .navigationTitle(Text(L10n.t("我的应用", "My Apps")))
-            .navigationBarTitleDisplayMode(.large)
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Text(L10n.t("我的应用", "My Apps"))
+                        .font(.title.bold())
+                }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     headerAction
                 }

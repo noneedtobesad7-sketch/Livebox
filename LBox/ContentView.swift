@@ -437,8 +437,11 @@ struct StoreView: View {
                 }
                 listBody
             }
-            .navigationTitle(L10n.t("IPA商店", "IPA Store"))
             .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Text(L10n.t("IPA商店", "IPA Store"))
+                        .font(.title.bold())
+                }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Menu {
                         Picker("Sort By", selection: $viewModel.appSortOrder) {
@@ -890,7 +893,6 @@ struct DirectDownloadView: View {
                     .pickerStyle(.segmented)
                     .labelsHidden()
                     .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
 
                     ScrollView(.vertical, showsIndicators: true) {
                         LazyVStack(spacing: 0) {
@@ -921,7 +923,11 @@ struct DirectDownloadView: View {
                         .frame(height: 48)
                         .background(
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(Color(uiColor: .secondarySystemBackground))
+                                .fill(Color(uiColor: .tertiarySystemBackground))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(Color.primary.opacity(0.08), lineWidth: 1)
                         )
                         .padding(.vertical, 4)
                     }
@@ -931,7 +937,6 @@ struct DirectDownloadView: View {
                     .frame(height: 168)
                     .scrollDisabled(activeFiles.count <= 3)
                     .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
 
                     if !activeFiles.isEmpty {
                         Button(role: .destructive) {
@@ -944,14 +949,16 @@ struct DirectDownloadView: View {
                         } label: {
                             Text(L10n.t("清空当前目录", "Clear this folder"))
                         }
-                        .listRowBackground(Color.clear)
                     }
                 } footer: {
                     Text(footerSummary)
                 }
             }
-            .navigationTitle(Text(L10n.t("下载管理", "Download Manager")))
             .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Text(L10n.t("下载管理", "Download Manager"))
+                        .font(.title.bold())
+                }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button((L10n.t("导入本地ipa", "Import local IPA"))) {
                         showFileImporter = true
@@ -1300,7 +1307,13 @@ struct SettingsView: View {
                 logsSection
         aboutSection
             }
-            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Text(L10n.t("设置", "Settings"))
+                        .font(.title.bold())
+                }
+            }
             .task(id: gitHubToken) { await validateTokenDebounced() }
             .fileImporter(isPresented: $showFolderImporter, allowedContentTypes: [.folder]) { res in 
                 if case .success(let url) = res { 
