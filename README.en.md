@@ -46,19 +46,20 @@ Livebox is itself a guest inside LiveContainer, and its UI and install hand-off 
 
 **Store**
 
-- Two entry points at the top: **My sources** (built-in + everything you added) and **My bindings** (the local feed generated from GitHub bindings)
+- Top: **My sources** (source picker; built-in + everything you added), **External** and **My bindings** (local feeds generated from external links and GitHub bindings)
 - Search, sort by name / name (Z-A) / version / release date
 - Optional strict grouping by bundle ID + name + source + description
 - Detail page button follows the state: **Get → Update → Latest / Install**, with a fixed **Open** button once installed
 
 **My Apps**
 
-- Three tabs: **Sources / Bound / Unbound**
+- Four tabs: **Sources / External / Bound / Unbound**
   - Sources: any app that exists in one of *My sources* (regardless of how it was installed)
+  - External: not in any source, but bound to a direct .ipa link (HEAD-only change detection)
   - Bound: not in any source, but has a GitHub binding
-  - Unbound: neither
+  - Unbound: none of the above
 - Row button: **Download → Install → Latest**, with progress / continue while downloading
-- Bulk: **Download All** / **Update All** (serial) / **No Updates**
+- Bulk: **Update All** (download missing ipas) / **Install All** (serial hand-off to LiveContainer) / **No Updates**
 - "Refresh sources" only refreshes the sources that contain these apps; "Check updates" queries GitHub Releases
 
 **Download manager**
@@ -82,7 +83,7 @@ Livebox is itself a guest inside LiveContainer, and its UI and install hand-off 
 **Other**
 
 - Chinese/English UI (follow system / Simplified Chinese / English), dark mode
-- Logs: toggle, view and export `app.log` (installs, polling, archiving, GitHub calls and rate limits)
+- Logs: toggle, view and export `app.log` (installs, polling, archiving, GitHub calls and rate limits, external link checks, icon sources, self-update checks)
 - Settings › Open-source licenses: Livebox (based on LBox, MIT), ZIPFoundation (MIT), LiveContainer
 
 ## Requirements
@@ -196,6 +197,12 @@ Settings › Logs › Export log and send `app.log` (home path is replaced with 
 | 2.2.0 – 2.2.1 | Storage access fallback, open-source license page |
 | **2.3.0 – 2.3.2** | Source/binding split, Sources tab, five-state store button, two refresh intervals, single open button |
 | **2.3.3 – 2.3.6** | Source-tab batch states and refresh progress, Update/Install labels, version-based staleness, tighter Binding flow (scan-only source check) |
+| **2.3.7 – 2.3.13** | Backup chain fixes, rolling-tag updates, data-safety fixes, hand-off folder row |
+| **2.4.0** | Download file area fixed to 3 rows with inner scrolling |
+| **2.4.1 – 2.4.4** | Source manager groups, github token, data restore, cached binding names |
+| **2.4.5 – 2.4.6** | Source scan throttling and failure reasons, unified banners, app count bar |
+| **2.4.7 – 2.4.9** | Bound-feed icons, self-update check, external links |
+| **2.4.10 – 2.5.4** | UI fixes and rework: source manager groups, page titles, download cards, settings copy |
 
 Full notes: [Releases](https://github.com/noneedtobesad7-sketch/Livebox/releases).
 
