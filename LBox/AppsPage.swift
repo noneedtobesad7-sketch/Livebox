@@ -270,25 +270,24 @@ struct InstalledAppsView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 10) {
-                HStack(alignment: .center) {
-                    Text(L10n.t("我的应用", "My Apps"))
-                        .font(.largeTitle.weight(.bold))
-                    Spacer(minLength: 8)
-                    headerAction
-                }
-                .padding(.horizontal)
-
                 HStack {
                     countBar
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal)
+                .padding(.top, 6)
 
                 segmented
                 searchRow
                 content
             }
-            .toolbar(.hidden, for: .navigationBar)
+            .navigationTitle(Text(L10n.t("我的应用", "My Apps")))
+            .navigationBarTitleDisplayMode(.large)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    headerAction
+                }
+            }
             .alert(Text(L10n.t("找不到当前版本的 ipa", "No .ipa for the installed version")), isPresented: Binding(
                 get: { missingIPABackup != nil },
                 set: { if !$0 { missingIPABackup = nil } }

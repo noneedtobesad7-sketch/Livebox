@@ -437,7 +437,7 @@ struct StoreView: View {
                 }
                 listBody
             }
-            .navigationTitle("Store")
+            .navigationTitle(L10n.t("IPA商店", "IPA Store"))
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Menu {
@@ -890,6 +890,7 @@ struct DirectDownloadView: View {
                     .pickerStyle(.segmented)
                     .labelsHidden()
                     .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
 
                     ScrollView(.vertical, showsIndicators: true) {
                         LazyVStack(spacing: 0) {
@@ -930,6 +931,7 @@ struct DirectDownloadView: View {
                     .frame(height: 168)
                     .scrollDisabled(activeFiles.count <= 3)
                     .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
 
                     if !activeFiles.isEmpty {
                         Button(role: .destructive) {
@@ -942,6 +944,7 @@ struct DirectDownloadView: View {
                         } label: {
                             Text(L10n.t("清空当前目录", "Clear this folder"))
                         }
+                        .listRowBackground(Color.clear)
                     }
                 } footer: {
                     Text(footerSummary)
@@ -1956,12 +1959,15 @@ struct RepoManagementView: View {
                             if repo.isRemoteFolder { Image(systemName: "folder.badge.gear").foregroundColor(.purple) } else { Image(systemName: "folder.fill").foregroundColor(.blue) }
                             VStack(alignment: .leading) { Text(repo.name == "Recommended" ? L10n.t("推荐", "Recommended") : repo.name).foregroundColor(repo.isEnabled ? .primary : .secondary); Text(L10n.t("\(repo.totalRepoCount) 个源 • \(repo.totalAppCount) 个应用", "\(repo.totalRepoCount) repos • \(repo.totalAppCount) apps")).font(.caption).foregroundColor(.secondary) }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     Spacer(); Toggle("", isOn: Binding(get: { repo.isEnabled }, set: { val in viewModel.setRepoEnabled(id: repo.id, enabled: val) })).labelsHidden().fixedSize()
                 } else {
                     if case .loading = repo.fetchStatus { ProgressView().scaleEffect(0.5).frame(width: 30, height: 30) } else if case .error = repo.fetchStatus { Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.red).frame(width: 30, height: 30) } else if case .waiting = repo.fetchStatus { Image(systemName: "clock.fill").foregroundColor(.gray).frame(width: 30, height: 30) } else { AsyncImage(url: URL(string: repo.iconURL ?? "")) { p in if let i = p.image { i.resizable() } else { Image(systemName: "server.rack") } }.frame(width: 30, height: 30).cornerRadius(6) }
                     VStack(alignment: .leading) { Text(repo.name).foregroundColor(repo.isEnabled ? .primary : .secondary); Text(repo.url?.absoluteString ?? "").font(.caption).foregroundColor(.secondary).lineLimit(1) }
-                    Spacer(); Text("\(repo.appCount)").font(.caption).foregroundColor(.secondary); Toggle("", isOn: Binding(get: { repo.isEnabled }, set: { val in viewModel.setRepoEnabled(id: repo.id, enabled: val) })).labelsHidden().fixedSize()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Text("\(repo.appCount)").font(.caption).foregroundColor(.secondary).fixedSize()
+                    Toggle("", isOn: Binding(get: { repo.isEnabled }, set: { val in viewModel.setRepoEnabled(id: repo.id, enabled: val) })).labelsHidden().fixedSize()
                 }
             }.contextMenu {
                 if repo.isFolder {
@@ -1988,7 +1994,8 @@ struct RepoManagementView: View {
                     .foregroundColor(.secondary)
                     .lineLimit(1)
             }
-            Spacer()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Spacer(minLength: 8)
             Toggle("", isOn: Binding(
                 get: { provenance.sources[bundleID]?.state == .confirmed },
                 set: { on in
@@ -2018,7 +2025,8 @@ struct RepoManagementView: View {
                     .foregroundColor(.secondary)
                     .lineLimit(1)
             }
-            Spacer()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Spacer(minLength: 8)
             Toggle("", isOn: Binding(
                 get: { externalLinks.links[link.bundleID]?.state == .active },
                 set: { on in
@@ -2075,6 +2083,14 @@ struct RepoManagementView: View {
         return "file://" + dir.appendingPathComponent("external_feed.json").path
     }
 
+    private func emptyRow(_ text: String) -> some View {
+        Text(text)
+            .font(.footnote)
+            .foregroundColor(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: rowHeight)
+    }
+
     private func appCount(of repo: SavedRepo) -> Int {
         if let kids = repo.children { return kids.reduce(0) { $0 + appCount(of: $1) } }
         return repo.appCount
@@ -2084,14 +2100,11 @@ struct RepoManagementView: View {
         List {
             if parentID == nil {
                 Section {
-                    if fileSourceRepos.isEmpty {
-                        Text(L10n.t("还没有源", "No sources yet"))
-                            .font(.footnote)
-                            .foregroundColor(.secondary)
-                            .frame(height: rowHeight)
-                    } else {
-                        ScrollView(.vertical, showsIndicators: true) {
-                            LazyVStack(spacing: 0) {
+                    ScrollView(.vertical, showsIndicators: true) {
+                        LazyVStack(spacing: 0) {
+                            if fileSourceRepos.isEmpty {
+                                emptyRow(L10n.t("还没有源", "No sources yet"))
+                            } else {
                                 ForEach(fileSourceRepos) { repo in
                                     editable(onDelete: { viewModel.deleteRepo(id: repo.id) }) {
                                         repoRow(repo).frame(height: rowHeight)
@@ -2099,8 +2112,9 @@ struct RepoManagementView: View {
                                 }
                             }
                         }
-                        .frame(height: listHeight(fileSourceRepos.count))
+                        .padding(.trailing, 8)
                     }
+                    .frame(height: listHeight(fileSourceRepos.count))
                 } header: {
                     SourceGroupHeader(
                         title: L10n.t("我的源文件", "My sources"),
@@ -2108,14 +2122,11 @@ struct RepoManagementView: View {
                     )
                 }
                 Section {
-                    if boundSources.isEmpty {
-                        Text(L10n.t("还没有绑定", "No bindings yet"))
-                            .font(.footnote)
-                            .foregroundColor(.secondary)
-                            .frame(height: rowHeight)
-                    } else {
-                        ScrollView(.vertical, showsIndicators: true) {
-                            LazyVStack(spacing: 0) {
+                    ScrollView(.vertical, showsIndicators: true) {
+                        LazyVStack(spacing: 0) {
+                            if boundSources.isEmpty {
+                                emptyRow(L10n.t("还没有绑定", "No bindings yet"))
+                            } else {
                                 ForEach(boundSources, id: \.id) { item in
                                     editable(onDelete: { unbind(item.id) }) {
                                         bindingRow(item.id, item.bound)
@@ -2123,8 +2134,9 @@ struct RepoManagementView: View {
                                 }
                             }
                         }
-                        .frame(height: listHeight(boundSources.count))
+                        .padding(.trailing, 8)
                     }
+                    .frame(height: listHeight(boundSources.count))
                 } header: {
                     SourceGroupHeader(
                         title: L10n.t("我的绑定", "My bindings"),
@@ -2133,14 +2145,11 @@ struct RepoManagementView: View {
                     )
                 }
                 Section {
-                    if allExternalLinks.isEmpty {
-                        Text(L10n.t("还没有外链", "No external links yet"))
-                            .font(.footnote)
-                            .foregroundColor(.secondary)
-                            .frame(height: rowHeight)
-                    } else {
-                        ScrollView(.vertical, showsIndicators: true) {
-                            LazyVStack(spacing: 0) {
+                    ScrollView(.vertical, showsIndicators: true) {
+                        LazyVStack(spacing: 0) {
+                            if allExternalLinks.isEmpty {
+                                emptyRow(L10n.t("还没有外链", "No external links yet"))
+                            } else {
                                 ForEach(allExternalLinks) { link in
                                     editable(onDelete: {
                                         externalLinks.remove(bundleID: link.bundleID)
@@ -2154,8 +2163,9 @@ struct RepoManagementView: View {
                                 }
                             }
                         }
-                        .frame(height: listHeight(allExternalLinks.count))
+                        .padding(.trailing, 8)
                     }
+                    .frame(height: listHeight(allExternalLinks.count))
                 } header: {
                     SourceGroupHeader(
                         title: L10n.t("我的外链", "My external links"),
