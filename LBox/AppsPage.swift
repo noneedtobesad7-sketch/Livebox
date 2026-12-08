@@ -270,53 +270,25 @@ struct InstalledAppsView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 10) {
+                HStack(alignment: .center) {
+                    Text(L10n.t("我的应用", "My Apps"))
+                        .font(.largeTitle.weight(.bold))
+                    Spacer(minLength: 8)
+                    headerAction
+                }
+                .padding(.horizontal)
+
                 HStack {
                     countBar
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal)
+
                 segmented
                 searchRow
                 content
             }
-            .navigationTitle(Text(L10n.t("我的应用", "My Apps")))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    if filter == .all {
-                        Menu {
-                            Picker((L10n.t("排序", "Sort By")), selection: $sortRaw) {
-                                Text(L10n.t("名称", "Name")).tag("name")
-                                Text(L10n.t("名称（倒序）", "Name (Z-A)")).tag("nameReverse")
-                                Text(L10n.t("版本", "Version")).tag("version")
-                                Text(L10n.t("更新日期", "Release date")).tag("releaseDate")
-                            }
-                        } label: {
-                            Text(L10n.t("排序", "Sort"))
-                        }
-                    } else if filter == .unbound {
-                        Button(scanButtonLabel) {
-                            Task { await scanSources() }
-                        }
-                        .disabled(isScanning)
-                    } else if filter == .external {
-                        Button(isScanning ? L10n.t("刷新中…", "Refreshing…") : L10n.t("刷新外链", "Refresh links")) {
-                            Task { await refreshExternalLinks() }
-                        }
-                        .disabled(isScanning)
-                    } else if filter == .source {
-                        Button(isScanning ? L10n.t("刷新中…", "Refreshing…") : L10n.t("刷新源", "Refresh Sources")) {
-                            Task { await checkSourceUpdates() }
-                        }
-                        .disabled(isScanning)
-                    } else {
-                        Button((L10n.t("检查更新", "Check Updates"))) {
-                            Task { await checkUpdates() }
-                        }
-                        .disabled(isScanning)
-                    }
-                }
-            }
+            .toolbar(.hidden, for: .navigationBar)
             .alert(Text(L10n.t("找不到当前版本的 ipa", "No .ipa for the installed version")), isPresented: Binding(
                 get: { missingIPABackup != nil },
                 set: { if !$0 { missingIPABackup = nil } }
@@ -416,6 +388,42 @@ struct InstalledAppsView: View {
 
     private var installAlertBinding: Binding<Bool> {
         Binding(get: { pendingInstall != nil }, set: { if !$0 { pendingInstall = nil } })
+    }
+
+    @ViewBuilder
+    private var headerAction: some View {
+        if filter == .all {
+            Menu {
+                Picker((L10n.t("排序", "Sort By")), selection: $sortRaw) {
+                    Text(L10n.t("名称", "Name")).tag("name")
+                    Text(L10n.t("名称（倒序）", "Name (Z-A)")).tag("nameReverse")
+                    Text(L10n.t("版本", "Version")).tag("version")
+                    Text(L10n.t("更新日期", "Release date")).tag("releaseDate")
+                }
+            } label: {
+                Text(L10n.t("排序", "Sort"))
+            }
+        } else if filter == .unbound {
+            Button(scanButtonLabel) {
+                Task { await scanSources() }
+            }
+            .disabled(isScanning)
+        } else if filter == .external {
+            Button(isScanning ? L10n.t("刷新中…", "Refreshing…") : L10n.t("刷新外链", "Refresh links")) {
+                Task { await refreshExternalLinks() }
+            }
+            .disabled(isScanning)
+        } else if filter == .source {
+            Button(isScanning ? L10n.t("刷新中…", "Refreshing…") : L10n.t("刷新源", "Refresh Sources")) {
+                Task { await checkSourceUpdates() }
+            }
+            .disabled(isScanning)
+        } else {
+            Button((L10n.t("检查更新", "Check Updates"))) {
+                Task { await checkUpdates() }
+            }
+            .disabled(isScanning)
+        }
     }
 
     // MARK: - Count bar

@@ -248,16 +248,20 @@ struct DownloadButton: View {
             }
             return releaseDate.map { $0 > (installedDate ?? .distantPast).addingTimeInterval(60) } ?? false
         }()
-        // A freshly downloaded copy is installable even when the package version never changes
-        // (rolling tags): compare the file date against the installed build instead.
         let localDate = localURL.flatMap {
             (try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
         }
-        let localLooksNewer = localDate.map {
-            $0 > (installedDate ?? .distantPast).addingTimeInterval(60)
-        } ?? false
-        let pendingInstall = localURL != nil
-            && (installedVersion == nil || localVersion != installedVersion || hasNewer || localLooksNewer)
+        // "Install" only when the local file really is the offered release. A leftover download of
+        // an older build - rolling tags never change their package version - must show "Update".
+        let downloadedThisRelease: Bool = {
+            if VersionText.isNumeric(app.version), let localVersion, VersionText.isNumeric(localVersion) {
+                return !VersionText.isNewer(app.version, than: localVersion)
+            }
+            guard let releaseDate else { return localVersion == installedVersion }
+            guard let localDate else { return false }
+            return localDate >= releaseDate.addingTimeInterval(-60)
+        }()
+        let pendingInstall = localURL != nil && downloadedThisRelease
         let status = downloadURL.flatMap { downloadManager.getStatus(for: $0) }
 
         HStack(spacing: 10) {

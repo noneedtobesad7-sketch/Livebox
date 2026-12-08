@@ -35,8 +35,6 @@ struct ContentView: View {
         let content = ZStack {
             mainTabView
                 .environmentObject(downloadManager)
-            
-            InAppNotificationView()
                 .alert(selfUpdateAlertTitle, isPresented: Binding(
                     get: { SelfUpdateCenter.shared.result != nil },
                     set: { if !$0 { SelfUpdateCenter.shared.dismiss() } }
@@ -53,6 +51,8 @@ struct ContentView: View {
                 } message: {
                     Text(selfUpdateAlertMessage)
                 }
+
+            InAppNotificationView()
         }
         .environment(\.locale, effectiveLocale)
         .preferredColorScheme(preferredScheme)
@@ -332,6 +332,14 @@ struct StoreView: View {
         name == "Recommended" ? L10n.t("推荐", "Recommended") : name
     }
 
+    private var selectedSourceName: String {
+        guard let id = viewModel.selectedRepoID else { return L10n.t("我的源文件", "My sources") }
+        if let repo = viewModel.savedRepos.first(where: { $0.name == id }) {
+            return StoreView.repoName(repo.name)
+        }
+        return id
+    }
+
     /// Store sort menu labels (the enum raw values are English UI text).
     static func sortLabel(_ option: AppSortOption) -> String {
         switch option {
@@ -376,14 +384,21 @@ struct StoreView: View {
             VStack(spacing: 8) {
                 if !viewModel.savedRepos.isEmpty {
                     HStack(spacing: 10) {
-                        Picker("Source", selection: $viewModel.selectedRepoID) {
-                            Text(L10n.t("我的源文件", "My sources")).tag(String?.none)
+                        Menu {
+                            Button(L10n.t("我的源文件", "My sources")) { viewModel.selectedRepoID = nil }
                             ForEach(fileSourceRepos) { repo in
-                                Text(StoreView.repoName(repo.name)).tag(repo.name as String?)
+                                Button(StoreView.repoName(repo.name)) { viewModel.selectedRepoID = repo.name }
                             }
+                        } label: {
+                            HStack(spacing: 3) {
+                                Text(selectedSourceName)
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.caption2)
+                            }
+                            .font(.body)
+                            .foregroundColor(.blue)
                         }
-                        .pickerStyle(.menu)
-                        .labelsHidden()
                         .disabled(showBindingsOnly || showExternalOnly)
 
                         Spacer(minLength: 4)
@@ -874,6 +889,7 @@ struct DirectDownloadView: View {
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
+                    .listRowSeparator(.hidden)
 
                     ScrollView(.vertical, showsIndicators: true) {
                         LazyVStack(spacing: 0) {
@@ -900,13 +916,20 @@ struct DirectDownloadView: View {
                                 }
                             }
                         })
-                        .frame(height: 56)
+                        .padding(.horizontal, 10)
+                        .frame(height: 48)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(Color(uiColor: .secondarySystemBackground))
+                        )
+                        .padding(.vertical, 4)
                     }
                             .onDelete { idx in idx.forEach { downloadManager.deleteFile(activeFiles[$0]) } }
                         }
                     }
                     .frame(height: 168)
                     .scrollDisabled(activeFiles.count <= 3)
+                    .listRowSeparator(.hidden)
 
                     if !activeFiles.isEmpty {
                         Button(role: .destructive) {
@@ -1934,11 +1957,11 @@ struct RepoManagementView: View {
                             VStack(alignment: .leading) { Text(repo.name == "Recommended" ? L10n.t("推荐", "Recommended") : repo.name).foregroundColor(repo.isEnabled ? .primary : .secondary); Text(L10n.t("\(repo.totalRepoCount) 个源 • \(repo.totalAppCount) 个应用", "\(repo.totalRepoCount) repos • \(repo.totalAppCount) apps")).font(.caption).foregroundColor(.secondary) }
                         }
                     }
-                    Spacer(); Toggle("", isOn: Binding(get: { repo.isEnabled }, set: { val in viewModel.setRepoEnabled(id: repo.id, enabled: val) })).labelsHidden()
+                    Spacer(); Toggle("", isOn: Binding(get: { repo.isEnabled }, set: { val in viewModel.setRepoEnabled(id: repo.id, enabled: val) })).labelsHidden().fixedSize()
                 } else {
                     if case .loading = repo.fetchStatus { ProgressView().scaleEffect(0.5).frame(width: 30, height: 30) } else if case .error = repo.fetchStatus { Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.red).frame(width: 30, height: 30) } else if case .waiting = repo.fetchStatus { Image(systemName: "clock.fill").foregroundColor(.gray).frame(width: 30, height: 30) } else { AsyncImage(url: URL(string: repo.iconURL ?? "")) { p in if let i = p.image { i.resizable() } else { Image(systemName: "server.rack") } }.frame(width: 30, height: 30).cornerRadius(6) }
                     VStack(alignment: .leading) { Text(repo.name).foregroundColor(repo.isEnabled ? .primary : .secondary); Text(repo.url?.absoluteString ?? "").font(.caption).foregroundColor(.secondary).lineLimit(1) }
-                    Spacer(); Text("\(repo.appCount)").font(.caption).foregroundColor(.secondary); Toggle("", isOn: Binding(get: { repo.isEnabled }, set: { val in viewModel.setRepoEnabled(id: repo.id, enabled: val) })).labelsHidden()
+                    Spacer(); Text("\(repo.appCount)").font(.caption).foregroundColor(.secondary); Toggle("", isOn: Binding(get: { repo.isEnabled }, set: { val in viewModel.setRepoEnabled(id: repo.id, enabled: val) })).labelsHidden().fixedSize()
                 }
             }.contextMenu {
                 if repo.isFolder {
@@ -1976,9 +1999,10 @@ struct RepoManagementView: View {
                                                    force: true)
                     }
                 }
-            )).labelsHidden()
+            )).labelsHidden().fixedSize()
         }
         .frame(height: rowHeight)
+        .padding(.trailing, 6)
     }
 
     @ViewBuilder
@@ -2006,9 +2030,10 @@ struct RepoManagementView: View {
                                                       installedApps: dm.installedApps)
                     }
                 }
-            )).labelsHidden()
+            )).labelsHidden().fixedSize()
         }
         .frame(height: rowHeight)
+        .padding(.trailing, 6)
     }
 
     @ViewBuilder
@@ -2154,7 +2179,7 @@ struct RepoManagementView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .navigationBarTrailing) { HStack {
                     if !isReadOnly {
-                        Button(isEditing ? L10n.t("完成", "Done") : "−") {
+                        Button(isEditing ? "✓" : "−") {
                             withAnimation { isEditing.toggle() }
                         }
                         .font(.title3.weight(.semibold))
