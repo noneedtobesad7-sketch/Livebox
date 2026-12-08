@@ -364,6 +364,30 @@ struct StoreView: View {
         viewModel.getEnabledLeafRepos().filter { !isFeed($0) }
     }
 
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .foregroundColor(.secondary)
+            TextField(L10n.t("搜索应用、bundle...", "Search apps, bundles..."), text: $viewModel.searchText)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            if !viewModel.searchText.isEmpty {
+                Button {
+                    viewModel.searchText = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundColor(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .fill(Color(uiColor: .secondarySystemBackground)))
+        .padding(.horizontal)
+    }
+
     /// Source picker shows the user's own sources; the two local feeds are their own buttons.
     private var shownApps: [AppItem] {
         let feedName = BoundSourceFeed.displayName
@@ -382,6 +406,14 @@ struct StoreView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 8) {
+                Text(L10n.t("IPA商店", "IPA Store"))
+                    .font(.largeTitle.weight(.bold))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal)
+                    .padding(.top, 4)
+
+                searchField
+
                 if !viewModel.savedRepos.isEmpty {
                     HStack(spacing: 10) {
                         Menu {
@@ -438,10 +470,6 @@ struct StoreView: View {
                 listBody
             }
             .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Text(L10n.t("IPA商店", "IPA Store"))
-                        .font(.title.bold())
-                }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Menu {
                         Picker("Sort By", selection: $viewModel.appSortOrder) {
@@ -454,7 +482,7 @@ struct StoreView: View {
                     }
                 }
             }
-            .searchable(text: $viewModel.searchText, prompt: "Search apps, bundles...")
+
             .refreshable {
                 await viewModel.fetchAllRepos()
                 // A raw re-fetch of the bound feed used to surface duplicate entries from an old
@@ -842,6 +870,13 @@ struct DirectDownloadView: View {
 
     var body: some View {
         NavigationStack {
+            VStack(spacing: 0) {
+                Text(L10n.t("下载管理", "Download Manager"))
+                    .font(.largeTitle.weight(.bold))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal)
+                    .padding(.top, 4)
+                    .padding(.bottom, 4)
             List {
                 Section {
                     TextField("https://example.com/app.ipa", text: $urlString)
@@ -954,11 +989,9 @@ struct DirectDownloadView: View {
                     Text(footerSummary)
                 }
             }
+            }
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Text(L10n.t("下载管理", "Download Manager"))
-                        .font(.title.bold())
-                }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button((L10n.t("导入本地ipa", "Import local IPA"))) {
                         showFileImporter = true
@@ -1295,6 +1328,13 @@ struct SettingsView: View {
 
     var body: some View {
         NavigationStack {
+            VStack(spacing: 0) {
+                Text(L10n.t("设置", "Settings"))
+                    .font(.largeTitle.weight(.bold))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal)
+                    .padding(.top, 4)
+                    .padding(.bottom, 4)
             List {
                 appearanceSection
                 directoriesSection
@@ -1307,13 +1347,9 @@ struct SettingsView: View {
                 logsSection
         aboutSection
             }
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Text(L10n.t("设置", "Settings"))
-                        .font(.title.bold())
-                }
             }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.visible, for: .navigationBar)
             .task(id: gitHubToken) { await validateTokenDebounced() }
             .fileImporter(isPresented: $showFolderImporter, allowedContentTypes: [.folder]) { res in 
                 if case .success(let url) = res { 
@@ -1946,6 +1982,13 @@ struct RepoManagementView: View {
         }
     }
 
+    /// Sources without a repository-level icon (apps.altstore.io) still have app icons; use the
+    /// first one so the row is not a blank placeholder.
+    private func repoIconString(_ repo: SavedRepo) -> String? {
+        if let icon = repo.iconURL, !icon.isEmpty { return icon }
+        return repo.cachedApps?.first(where: { ($0.iconURL ?? "").isEmpty == false })?.iconURL
+    }
+
     private func installedName(_ bundleID: String) -> String? {
         dm.installedApps.first(where: { $0.bundleID == bundleID })?.name
     }
@@ -1976,7 +2019,7 @@ struct RepoManagementView: View {
                     }
                     Spacer(); Toggle("", isOn: Binding(get: { repo.isEnabled }, set: { val in viewModel.setRepoEnabled(id: repo.id, enabled: val) })).labelsHidden().fixedSize()
                 } else {
-                    if case .loading = repo.fetchStatus { ProgressView().scaleEffect(0.5).frame(width: 30, height: 30) } else if case .error = repo.fetchStatus { Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.red).frame(width: 30, height: 30) } else if case .waiting = repo.fetchStatus { Image(systemName: "clock.fill").foregroundColor(.gray).frame(width: 30, height: 30) } else { AsyncImage(url: URL(string: repo.iconURL ?? "")) { p in if let i = p.image { i.resizable() } else { Image(systemName: "server.rack") } }.frame(width: 30, height: 30).cornerRadius(6) }
+                    if case .loading = repo.fetchStatus { ProgressView().scaleEffect(0.5).frame(width: 30, height: 30) } else if case .error = repo.fetchStatus { Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.red).frame(width: 30, height: 30) } else if case .waiting = repo.fetchStatus { Image(systemName: "clock.fill").foregroundColor(.gray).frame(width: 30, height: 30) } else { AsyncImage(url: URL(string: repoIconString(repo) ?? "")) { p in if let i = p.image { i.resizable() } else { Image(systemName: "server.rack") } }.frame(width: 30, height: 30).cornerRadius(6) }
                     VStack(alignment: .leading) { Text(repo.name).foregroundColor(repo.isEnabled ? .primary : .secondary); Text(repo.url?.absoluteString ?? "").font(.caption).foregroundColor(.secondary).lineLimit(1) }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     Text("\(repo.appCount)").font(.caption).foregroundColor(.secondary).fixedSize()

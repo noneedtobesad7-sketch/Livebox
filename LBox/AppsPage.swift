@@ -270,12 +270,17 @@ struct InstalledAppsView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 10) {
+                Text(L10n.t("我的应用", "My Apps"))
+                    .font(.largeTitle.weight(.bold))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal)
+                    .padding(.top, 4)
+
                 HStack {
                     countBar
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal)
-                .padding(.top, 6)
 
                 segmented
                 searchRow
@@ -283,10 +288,6 @@ struct InstalledAppsView: View {
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Text(L10n.t("我的应用", "My Apps"))
-                        .font(.title.bold())
-                }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     headerAction
                 }
