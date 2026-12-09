@@ -1067,12 +1067,13 @@ class AppStoreViewModel: ObservableObject {
             added.append(candidate)
         }
 
+        summary.added = added.count
         if !added.isEmpty {
             savedRepos.append(contentsOf: added)
             saveRepos()
-            summary.added = added.count
             Task { await fetchAllRepos() }
         }
+        Logger.shared.log("Restore repos: added \(summary.added), skipped \(summary.skipped)")
         return summary
     }
 

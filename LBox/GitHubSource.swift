@@ -818,7 +818,7 @@ final class GitHubSourceCenter: ObservableObject {
             }
         }
 
-        if let error = lastError {
+        if let error = lastError, !Self.isCancellationMessage(error) {
             Logger.shared.error("GitHub refresh failed: \(error)")
         }
         Logger.shared.log("GitHub refresh: \(linked) bound, \(newUpdates.count) with updates, \(pending.count) candidates")
@@ -892,6 +892,10 @@ final class GitHubSourceCenter: ObservableObject {
         ))
     }
 
+    static func isCancellationMessage(_ message: String) -> Bool {
+        message.contains("取消") || message.lowercased().contains("cancel")
+    }
+
     /// Fallback "when was this build installed": the bundle's Info.plist modification date.
     private static func bundleInstallDate(_ appURL: URL) -> Date? {
         let plist = appURL.appendingPathComponent("Info.plist")
@@ -943,6 +947,7 @@ final class GitHubSourceCenter: ObservableObject {
                                                 for: bundleID)
         }
         if summary.added + summary.replaced > 0 {
+            Logger.shared.log("Restore bindings: added \(summary.added), replaced \(summary.replaced), skipped \(summary.skipped)")
             Task { await refresh(installedApps: lastInstalledApps, storeApps: lastStoreApps) }
         }
         return summary

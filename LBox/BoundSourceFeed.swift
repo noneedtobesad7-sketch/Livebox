@@ -8,9 +8,10 @@ import Foundation
 /// entry disappears on the next sync.
 @MainActor
 enum BoundSourceFeed {
-    /// Shop and app list must agree with "检查更新包含预发行版".
+    /// Store refresh has its own pre-release switch (设置 › 商店 › 刷新包含预发行版).
+    /// The app-page update check keeps using 设置 › 应用 › 检查更新包含预发行版.
     private static var includePrereleases: Bool {
-        UserDefaults.standard.object(forKey: "kIncludePrereleaseUpdates") as? Bool ?? true
+        UserDefaults.standard.object(forKey: "kStoreIncludePrereleases") as? Bool ?? true
     }
 
     static let identifier = "livebox.bound"
@@ -99,17 +100,17 @@ enum BoundSourceFeed {
         return value.isEmpty ? nil : value
     }
 
-    private static func releases(for ref: GitHubSourceRef) async -> [GitHubRelease] {
+    private static func releases(for ref: GitHubSourceRef) async -> (list: [GitHubRelease], error: Error?) {
         if let cached = releaseCache[ref.slug],
            Date().timeIntervalSince(cached.date) < cacheLifetime {
-            return cached.releases
+            return (cached.releases, nil)
         }
         do {
             let list = try await GitHubAPI.fetchReleases(ref, token: token())
             releaseCache[ref.slug] = (Date(), list)
-            return list
+            return (list, nil)
         } catch {
-            return releaseCache[ref.slug]?.releases ?? []
+            return (releaseCache[ref.slug]?.releases ?? [], error)
         }
     }
 
@@ -139,7 +140,7 @@ enum BoundSourceFeed {
                 GitHubProvenanceStore.shared.setAppName(name, for: bundleID)
             }
             let appName = installedApp?.name ?? bound.appName
-            let list = await releases(for: bound.ref)
+            let (list, fetchError) = await releases(for: bound.ref)
             let usable = list.filter { !$0.draft && (includePrereleases || !$0.prerelease) && $0.ipaAsset(matching: appName) != nil }
             // Prefer real version numbers: a repo can keep a non-numeric tag ("test-pre",
             // "nightly") whose asset is older than its latest numbered release.
@@ -150,13 +151,26 @@ enum BoundSourceFeed {
                 // Keep the app visible with a note instead of dropping it from the store: a failed
                 // request (rate limit, offline) is not the same as "not bound any more".
                 let known = GitHubSourceCenter.shared.updates[bundleID]
+                let reason: String
+                if let fetchError {
+                    if let apiError = fetchError as? GitHubAPIError, case .rateLimited = apiError {
+                        reason = L10n.t("API 限额已用尽", "API rate limit reached")
+                    } else {
+                        reason = L10n.t("网络请求失败", "network request failed")
+                    }
+                } else if list.isEmpty {
+                    reason = L10n.t("仓库没有 Release", "the repository has no releases")
+                } else {
+                    reason = L10n.t("Release 里没有可用的 .ipa", "the releases contain no usable .ipa")
+                }
+                Logger.shared.warn("BoundFeed: \(bundleID) unavailable: \(reason)")
                 var entry: [String: Any] = [
                     "name": appName ?? bundleID,
                     "bundleIdentifier": bundleID,
                     "version": known?.version ?? installedApp?.version ?? "?",
                     "downloadURL": known?.downloadURL ?? "",
-                    "localizedDescription": L10n.t("无法检查更新（API 限额或网络）",
-                                                   "Update check unavailable (rate limit or network)")
+                    "localizedDescription": L10n.t("无法检查更新：\(reason)",
+                                                   "Update check unavailable: \(reason)")
                 ]
                 if let date = known?.publishedAt { entry["versionDate"] = ISO8601DateFormatter().string(from: date) }
                 if let icon = await SourceIconResolver.iconURLString(for: bound.ref, bundleID: bundleID, installedApp: installedApp) {

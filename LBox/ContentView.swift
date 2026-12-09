@@ -1268,6 +1268,7 @@ struct SettingsView: View {
     @AppStorage("kSourceRefreshDays") private var sourceRefreshDays: Int = 1
     @AppStorage("kBoundFeedRefreshDays") private var boundFeedRefreshDays: Int = 1
     @AppStorage("kRefreshIncludesExternalLinks") private var refreshIncludesExternalLinks = true
+    @AppStorage("kStoreIncludePrereleases") private var storeIncludePrereleases = true
     @AppStorage("kUpdateCheckIncludesExternalLinks") private var updateCheckIncludesExternalLinks = true
     @AppStorage("kUpdateCheckSeconds") private var updateCheckSeconds = 28800
     @AppStorage("kUpdateCheckSeconds2") private var updateCheckSeconds2 = 28800
@@ -1301,6 +1302,7 @@ struct SettingsView: View {
     @State private var showShareFile = false
     @State private var showBindingsExported = false
     @State private var tokenStatus: TokenStatus = .unset
+    @State private var tokenValidation: Task<Void, Never>? = nil
     @State private var confirmClearToken = false
 
     enum TokenStatus: Equatable {
@@ -1350,7 +1352,9 @@ struct SettingsView: View {
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.visible, for: .navigationBar)
-            .task(id: gitHubToken) { await validateTokenDebounced() }
+            .onAppear { restoreTokenStatus() }
+            .onChange(of: gitHubToken) { _ in scheduleTokenValidation() }
+            .onDisappear { tokenValidation?.cancel() }
             .fileImporter(isPresented: $showFolderImporter, allowedContentTypes: [.folder]) { res in 
                 if case .success(let url) = res { 
                     if pickingRootFolder {
@@ -1519,6 +1523,10 @@ struct SettingsView: View {
             Text(L10n.t("没有 GitHub Token 时，自动刷新容易触发限流（每小时 60 次）。",
                         "Without a GitHub token, automatic refresh hits the 60 requests/hour limit."))
                 .font(.caption).foregroundColor(.secondary)
+            Toggle(L10n.t("刷新包含预发行版", "Include pre-releases when refreshing"), isOn: $storeIncludePrereleases)
+            Text(L10n.t("商店刷新与「我的绑定」feed 是否收录预发行版；应用页的检查更新仍由「应用」区开关控制。",
+                        "Whether the store refresh and the bound feed include pre-releases; the app update check is still controlled by the App section."))
+                .font(.caption).foregroundColor(.secondary)
             Toggle(L10n.t("刷新包含外链", "Include external links when refreshing"), isOn: $refreshIncludesExternalLinks)
             Text(L10n.t("商店自动刷新时，顺带把所有启用中的外链检查一遍。",
                         "During an automatic store refresh, also check every active external link."))
@@ -1602,6 +1610,11 @@ struct SettingsView: View {
                     .multilineTextAlignment(.trailing)
                     .lineLimit(2)
                 if !gitHubToken.isEmpty {
+                    Button(L10n.t("校验", "Verify")) {
+                        tokenValidation?.cancel()
+                        Task { await validateTokenNow() }
+                    }
+                    .font(.footnote)
                     Button(L10n.t("删除", "Delete")) { confirmClearToken = true }
                         .font(.footnote)
                         .foregroundColor(.red)
@@ -1624,7 +1637,7 @@ struct SettingsView: View {
         case .unset:
             return gitHubToken.isEmpty
                 ? L10n.t("限额 60 次/小时", "60 requests/hour")
-                : L10n.t("校验中…", "Checking…")
+                : L10n.t("未校验", "Not verified")
         case .checking:
             return L10n.t("校验中…", "Checking…")
         case .valid(let login, let limit):
@@ -1645,6 +1658,39 @@ struct SettingsView: View {
         }
     }
 
+    /// Only the user can trigger a check: editing the field (debounced) or the Verify button.
+    /// Returning to this page just restores the last result from UserDefaults, no request.
+    private func restoreTokenStatus() {
+        let token = gitHubToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty else { tokenStatus = .unset; return }
+        if UserDefaults.standard.string(forKey: "kGitHubTokenStatusFor") == token {
+            let login = UserDefaults.standard.string(forKey: "kGitHubTokenStatusLogin") ?? ""
+            let limit = UserDefaults.standard.integer(forKey: "kGitHubTokenStatusLimit")
+            tokenStatus = .valid(login: login.isEmpty ? nil : login, limit: limit > 0 ? limit : nil)
+        } else {
+            tokenStatus = .unset
+        }
+    }
+
+    private func scheduleTokenValidation() {
+        tokenValidation?.cancel()
+        let token = gitHubToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        UserDefaults.standard.removeObject(forKey: "kGitHubTokenStatusFor")
+        guard !token.isEmpty else { tokenStatus = .unset; return }
+        tokenStatus = .unset
+        tokenValidation = Task {
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            if Task.isCancelled { return }
+            await validateTokenNow()
+        }
+    }
+
+    private static func isCancellation(_ error: Error) -> Bool {
+        if let urlError = error as? URLError, urlError.code == .cancelled { return true }
+        let text = error.localizedDescription
+        return text.contains("取消") || text.lowercased().contains("cancel")
+    }
+
     @MainActor
     private func validateTokenNow() async {
         let token = gitHubToken.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1654,23 +1700,21 @@ struct SettingsView: View {
             let info = try await GitHubAPI.validateToken(token)
             guard gitHubToken.trimmingCharacters(in: .whitespacesAndNewlines) == token else { return }
             tokenStatus = .valid(login: info.login, limit: info.limit)
+            UserDefaults.standard.set(token, forKey: "kGitHubTokenStatusFor")
+            UserDefaults.standard.set(info.login ?? "", forKey: "kGitHubTokenStatusLogin")
+            UserDefaults.standard.set(info.limit ?? 0, forKey: "kGitHubTokenStatusLimit")
             let masked = info.login.map { String($0.prefix(1)) + "***" } ?? "-"
             Logger.shared.log("GitHub token: valid, user \(masked), limit \(info.limit ?? 0)/h")
         } catch {
             guard gitHubToken.trimmingCharacters(in: .whitespacesAndNewlines) == token else { return }
+            if Task.isCancelled || Self.isCancellation(error) {
+                tokenStatus = .unset
+                return
+            }
             tokenStatus = .invalid
+            UserDefaults.standard.removeObject(forKey: "kGitHubTokenStatusFor")
             Logger.shared.error("GitHub token: invalid (\(error.localizedDescription))")
         }
-    }
-
-    /// Types pause briefly before the request, so pasting a token costs one check, not one per key.
-    @MainActor
-    private func validateTokenDebounced() async {
-        let token = gitHubToken.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !token.isEmpty else { tokenStatus = .unset; return }
-        try? await Task.sleep(nanoseconds: 700_000_000)
-        if Task.isCancelled { return }
-        await validateTokenNow()
     }
 
     @ViewBuilder private var repositoriesSection: some View {
@@ -1968,7 +2012,7 @@ struct RepoManagementView: View {
 
     private var boundSources: [BoundItem] {
         provenance.sources
-            .filter { $0.value.state != .pending }
+            .filter { $0.value.state == .confirmed }
             .sorted { lhs, rhs in
                 (lhs.value.appName ?? lhs.key)
                     .localizedCaseInsensitiveCompare(rhs.value.appName ?? rhs.key) == .orderedAscending
@@ -2019,7 +2063,7 @@ struct RepoManagementView: View {
                     }
                     Spacer(); Toggle("", isOn: Binding(get: { repo.isEnabled }, set: { val in viewModel.setRepoEnabled(id: repo.id, enabled: val) })).labelsHidden().fixedSize()
                 } else {
-                    if case .loading = repo.fetchStatus { ProgressView().scaleEffect(0.5).frame(width: 30, height: 30) } else if case .error = repo.fetchStatus { Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.red).frame(width: 30, height: 30) } else if case .waiting = repo.fetchStatus { Image(systemName: "clock.fill").foregroundColor(.gray).frame(width: 30, height: 30) } else { AsyncImage(url: URL(string: repoIconString(repo) ?? "")) { p in if let i = p.image { i.resizable() } else { Image(systemName: "server.rack") } }.frame(width: 30, height: 30).cornerRadius(6) }
+                    if case .loading = repo.fetchStatus { ProgressView().scaleEffect(0.5).frame(width: 30, height: 30) } else if case .error = repo.fetchStatus { Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.red).frame(width: 30, height: 30) } else if case .waiting = repo.fetchStatus { Image(systemName: "clock.fill").foregroundColor(.gray).frame(width: 30, height: 30) } else { CachedImage(urlString: repoIconString(repo)) { Image(systemName: "server.rack") }.frame(width: 30, height: 30).cornerRadius(6) }
                     VStack(alignment: .leading) { Text(repo.name).foregroundColor(repo.isEnabled ? .primary : .secondary); Text(repo.url?.absoluteString ?? "").font(.caption).foregroundColor(.secondary).lineLimit(1) }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     Text("\(repo.appCount)").font(.caption).foregroundColor(.secondary).fixedSize()

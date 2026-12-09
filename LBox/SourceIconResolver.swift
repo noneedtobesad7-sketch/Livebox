@@ -212,17 +212,68 @@ struct StoreAppIcon: View {
                let data = try? Data(contentsOf: url), let image = UIImage(data: data) {
                 Image(uiImage: image).resizable()
             } else {
-                AsyncImage(url: URL(string: urlString ?? "")) { phase in
-                    if let image = phase.image {
-                        image.resizable()
-                    } else {
-                        Color.gray.opacity(0.2)
-                    }
+                CachedImage(urlString: urlString) {
+                    Color.gray.opacity(0.2)
                 }
             }
         }
         .aspectRatio(contentMode: .fill)
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+    }
+}
+
+/// In-memory image cache: switching tabs rebuilds views, and without this every AsyncImage
+/// starts from its placeholder again and the icon visibly flashes.
+@MainActor
+final class RemoteImageCache {
+    static let shared = RemoteImageCache()
+    private let cache = NSCache<NSString, UIImage>()
+
+    private init() { cache.countLimit = 300 }
+
+    func image(for url: URL) -> UIImage? {
+        cache.object(forKey: url.absoluteString as NSString)
+    }
+
+    func store(_ image: UIImage, for url: URL) {
+        cache.setObject(image, forKey: url.absoluteString as NSString)
+    }
+}
+
+/// Drop-in replacement for `AsyncImage` that keeps the decoded bitmap in memory.
+struct CachedImage<Placeholder: View>: View {
+    let urlString: String?
+    @ViewBuilder var placeholder: () -> Placeholder
+    @State private var image: UIImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image).resizable()
+            } else {
+                placeholder()
+            }
+        }
+        .task(id: urlString) { await load() }
+    }
+
+    private func load() async {
+        guard let raw = urlString, !raw.isEmpty,
+              let url = URL(string: raw), !url.isFileURL else {
+            image = nil
+            return
+        }
+        if let cached = RemoteImageCache.shared.image(for: url) {
+            image = cached
+            return
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 15
+        request.cachePolicy = .returnCacheDataElseLoad
+        guard let (data, _) = try? await URLSession.shared.data(for: request),
+              let downloaded = UIImage(data: data) else { return }
+        RemoteImageCache.shared.store(downloaded, for: url)
+        image = downloaded
     }
 }
