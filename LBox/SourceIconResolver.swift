@@ -239,6 +239,10 @@ final class RemoteImageCache {
     func store(_ image: UIImage, for url: URL) {
         cache.setObject(image, forKey: url.absoluteString as NSString)
     }
+
+    func removeAll() {
+        cache.removeAllObjects()
+    }
 }
 
 /// Drop-in replacement for `AsyncImage` that keeps the decoded bitmap in memory.

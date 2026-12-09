@@ -1303,7 +1303,7 @@ struct SettingsView: View {
     @State private var showBindingsExported = false
     @State private var tokenStatus: TokenStatus = .unset
     @State private var tokenValidation: Task<Void, Never>? = nil
-    @State private var confirmClearToken = false
+    @State private var confirmFullReset = false
 
     enum TokenStatus: Equatable {
         case unset
@@ -1420,13 +1420,12 @@ struct SettingsView: View {
             .sheet(isPresented: $showShareFile) {
                 if let url = shareFileURL { ShareSheet(activityItems: [url]) }
             }
-            .confirmationDialog(L10n.t("清空 token？", "Clear the token?"), isPresented: $confirmClearToken, titleVisibility: .visible) {
-                Button(L10n.t("清空", "Clear"), role: .destructive) {
-                    gitHubToken = ""
-                    tokenStatus = .unset
-                    Logger.shared.log("GitHub token: cleared")
-                }
+            .alert(L10n.t("重置 Livebox？", "Reset Livebox?"), isPresented: $confirmFullReset) {
+                Button(L10n.t("重置", "Reset"), role: .destructive) { performFullReset() }
                 Button(L10n.t("取消", "Cancel"), role: .cancel) { }
+            } message: {
+                Text(L10n.t("会清空源、绑定、外链、token、目录选择与所有设置，恢复到首次打开的状态（需要重新选择目录）；不会删除已下载的 ipa、备份和快照。",
+                            "Clears sources, bindings, external links, token, folder picks and every setting back to the first-launch state (folders must be picked again). Downloaded ipas, backups and snapshots are kept."))
             }
             .alert("Bindings copied", isPresented: $showBindingsExported) {
                 Button("OK", role: .cancel) { }
@@ -1609,15 +1608,21 @@ struct SettingsView: View {
                     .foregroundColor(tokenDetailColor)
                     .multilineTextAlignment(.trailing)
                     .lineLimit(2)
-                if !gitHubToken.isEmpty {
+            }
+            if !gitHubToken.isEmpty {
+                HStack(spacing: 10) {
                     Button(L10n.t("校验", "Verify")) {
                         tokenValidation?.cancel()
                         Task { await validateTokenNow() }
                     }
-                    .font(.footnote)
-                    Button(L10n.t("删除", "Delete")) { confirmClearToken = true }
-                        .font(.footnote)
-                        .foregroundColor(.red)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    Spacer()
+                    Button(L10n.t("删除", "Delete"), role: .destructive) {
+                        clearToken()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                 }
             }
             TextField("github_pat_…", text: $gitHubToken)
@@ -1656,6 +1661,50 @@ struct SettingsView: View {
         case .invalid: return .red
         default: return .secondary
         }
+    }
+
+    private func clearToken() {
+        tokenValidation?.cancel()
+        gitHubToken = ""
+        tokenStatus = .unset
+        UserDefaults.standard.removeObject(forKey: "kGitHubTokenStatusFor")
+        UserDefaults.standard.removeObject(forKey: "kGitHubTokenStatusLogin")
+        UserDefaults.standard.removeObject(forKey: "kGitHubTokenStatusLimit")
+        Logger.shared.log("GitHub token: cleared")
+    }
+
+    /// 设置 › 关于 › 一键重置：wipes Livebox's own state and rebuilds the default sources.
+    /// Downloaded ipas, backups and snapshots are intentionally left alone.
+    private func performFullReset() {
+        GitHubProvenanceStore.shared.removeAll()
+        ExternalLinkStore.shared.removeAll()
+        GitHubSourceCenter.shared.resetAll()
+        RemoteImageCache.shared.removeAll()
+
+        let fm = FileManager.default
+        let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        for name in ["repos.json", "github_sources.json", "external_links.json",
+                     "bound_feed.json", "external_feed.json"] {
+            try? fm.removeItem(at: support.appendingPathComponent(name))
+        }
+        try? fm.removeItem(at: support.appendingPathComponent("bound_icons", isDirectory: true))
+
+        if let domain = Bundle.main.bundleIdentifier {
+            UserDefaults.standard.removePersistentDomain(forName: domain)
+        }
+
+        viewModel.savedRepos = []
+        viewModel.resetReposToDefault()
+        Logger.shared.log("Reset: sources, bindings, external links and settings cleared")
+        Task {
+            await viewModel.fetchAllRepos()
+            await BoundSourceFeed.sync(viewModel: viewModel, installedApps: dm.installedApps, force: true)
+            await ExternalSourceFeed.sync(viewModel: viewModel, installedApps: dm.installedApps)
+        }
+        NotificationManager.shared.show(
+            title: L10n.t("已重置", "Reset"),
+            message: L10n.t("Livebox 已恢复到首次打开时的状态。", "Livebox has been reset to its first-launch state."),
+            type: .success)
     }
 
     /// Only the user can trigger a check: editing the field (debounced) or the Verify button.
@@ -1877,6 +1926,11 @@ struct SettingsView: View {
                     NavigationLink("Debug Logs") { DebugLogView() }
                     #endif
                     Button("Reset to Defaults") { confirmReset = true }.foregroundColor(.red)
+                    Button(role: .destructive) {
+                        confirmFullReset = true
+                    } label: {
+                        Text(L10n.t("一键重置 Livebox", "Reset Livebox"))
+                    }
                 }
     }
 

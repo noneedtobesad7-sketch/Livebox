@@ -72,6 +72,13 @@ final class ExternalLinkStore: ObservableObject {
         save()
     }
 
+    /// Wipes every external link and the generated feed; used by a full reset.
+    func removeAll() {
+        links.removeAll()
+        save()
+        try? FileManager.default.removeItem(at: feedURL)
+    }
+
     @discardableResult
     func bind(bundleID: String, appName: String, url: String, version: String?) -> ExternalLink {
         let link = ExternalLink(

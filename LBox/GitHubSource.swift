@@ -480,6 +480,12 @@ final class GitHubProvenanceStore: ObservableObject {
         }
     }
 
+    /// Wipes every binding; used by 设置 › 关于 › 一键重置 Livebox.
+    func removeAll() {
+        sources.removeAll()
+        save()
+    }
+
     private func save() {
         let folder = storageURL.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -641,6 +647,18 @@ final class GitHubSourceCenter: ObservableObject {
     func clearCache() {
         releaseCache.removeAll()
         discoveryDates.removeAll()
+    }
+
+    /// Drops every cached result; used by a full reset.
+    func resetAll() {
+        updates = [:]
+        latest = [:]
+        candidates = []
+        debugState = [:]
+        statusText = ""
+        lastError = nil
+        rateLimitedUntil = nil
+        clearCache()
     }
 
     // MARK: Refresh
