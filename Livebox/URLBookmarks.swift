@@ -55,6 +55,10 @@ struct AddBookmarkSheet: View {
     @State private var urlString = ""
     var onSave: (String, String) -> Void
 
+    init(onSave: @escaping (String, String) -> Void) {
+        self.onSave = onSave
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -92,13 +96,18 @@ struct BrowserSheet: View {
     @EnvironmentObject var downloadManager: DownloadManager
     @Environment(\.dismiss) private var dismiss
 
+    init(bookmark: URLBookmark) {
+        self.bookmark = bookmark
+    }
+
     var body: some View {
         NavigationStack {
             Group {
                 if let url = normalizedURL {
                     WebBrowserView(url: url, downloadsFolder: downloadManager.currentDownloadFolder) { file in
                         downloadManager.refreshFileList()
-                        let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.int64Value ?? 0
+                        let attrs = try? FileManager.default.attributesOfItem(atPath: file.path)
+                        let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
                         downloadManager.recordDownload(url: file, fileName: file.lastPathComponent, state: .finished, bytes: size)
                         NotificationManager.shared.show(
                             title: L10n.t("已下载", "Downloaded"),
@@ -127,7 +136,7 @@ struct BrowserSheet: View {
     }
 }
 
-private struct WebBrowserView: UIViewRepresentable {
+struct WebBrowserView: UIViewRepresentable {
     let url: URL
     let downloadsFolder: URL
     let onDownloadFinished: (URL) -> Void
