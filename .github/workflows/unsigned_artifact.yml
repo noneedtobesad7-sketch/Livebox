@@ -20,22 +20,22 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
           swift --version
-          xcodebuild -list -project LBox.xcodeproj
+          xcodebuild -list -project Livebox.xcodeproj
 
       - name: Resolve SPM dependencies
         run: |
           set -o pipefail
           xcodebuild -resolvePackageDependencies \
-            -project LBox.xcodeproj \
-            -scheme LBox \
+            -project Livebox.xcodeproj \
+            -scheme Livebox \
             -clonedSourcePackagesDirPath ./build/SourcePackages 2>&1 | tee resolve.log | tail -40
 
       - name: Build Unsigned Archive
         run: |
           set -o pipefail
           xcodebuild archive \
-            -project LBox.xcodeproj \
-            -scheme LBox \
+            -project Livebox.xcodeproj \
+            -scheme Livebox \
             -configuration Release \
             -destination 'generic/platform=iOS' \
             -archivePath ./build/App.xcarchive \
