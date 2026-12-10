@@ -96,6 +96,7 @@ struct BrowserSheet: View {
     let bookmark: URLBookmark
     @EnvironmentObject var downloadManager: DownloadManager
     @Environment(\.dismiss) private var dismiss
+    @State private var downloadingName: String?
 
     init(bookmark: URLBookmark) {
         self.bookmark = bookmark
@@ -105,7 +106,12 @@ struct BrowserSheet: View {
         NavigationStack {
             Group {
                 if let url = normalizedURL {
-                    WebBrowserView(url: url, downloadsFolder: downloadManager.currentDownloadFolder) { file in
+                    WebBrowserView(url: url,
+                                   downloadsFolder: downloadManager.currentDownloadFolder,
+                                   onDownloadStarted: { name in
+                                       downloadingName = name
+                                   }) { file in
+                        downloadingName = nil
                         downloadManager.refreshFileList()
                         let attrs = try? FileManager.default.attributesOfItem(atPath: file.path)
                         let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
@@ -118,6 +124,21 @@ struct BrowserSheet: View {
                 } else {
                     Text(L10n.t("链接无效", "Invalid URL"))
                         .foregroundColor(.secondary)
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if let name = downloadingName {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text(L10n.t("正在下载 \(name)…", "Downloading \(name)…"))
+                            .font(.footnote)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .padding(.bottom, 24)
+                    .allowsHitTesting(false)
                 }
             }
             .navigationTitle(bookmark.title)
@@ -140,10 +161,13 @@ struct BrowserSheet: View {
 struct WebBrowserView: UIViewRepresentable {
     let url: URL
     let downloadsFolder: URL
+    let onDownloadStarted: (String) -> Void
     let onDownloadFinished: (URL) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(downloadsFolder: downloadsFolder, onDownloadFinished: onDownloadFinished)
+        Coordinator(downloadsFolder: downloadsFolder,
+                    onDownloadStarted: onDownloadStarted,
+                    onDownloadFinished: onDownloadFinished)
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -160,11 +184,15 @@ struct WebBrowserView: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKDownloadDelegate {
         let downloadsFolder: URL
+        let onDownloadStarted: (String) -> Void
         let onDownloadFinished: (URL) -> Void
         private var destination: URL?
 
-        init(downloadsFolder: URL, onDownloadFinished: @escaping (URL) -> Void) {
+        init(downloadsFolder: URL,
+             onDownloadStarted: @escaping (String) -> Void,
+             onDownloadFinished: @escaping (URL) -> Void) {
             self.downloadsFolder = downloadsFolder
+            self.onDownloadStarted = onDownloadStarted
             self.onDownloadFinished = onDownloadFinished
         }
 
@@ -204,6 +232,7 @@ struct WebBrowserView: UIViewRepresentable {
                 dest = downloadsFolder.appendingPathComponent("\(base)-\(Int(Date().timeIntervalSince1970))\(suffix)")
             }
             destination = dest
+            onDownloadStarted(name)
             completionHandler(dest)
         }
 

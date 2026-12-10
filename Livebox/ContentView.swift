@@ -1295,6 +1295,7 @@ struct FileRow: View {
     let localURL: URL
     @EnvironmentObject var manager: DownloadManager
     @State private var showShare = false
+    @State private var showActions = false
     @State private var tempURL: URL?
     var onRename: (() -> Void)? = nil
     var onInstall: ((URL) -> Void)? = nil
@@ -1317,21 +1318,19 @@ struct FileRow: View {
                 } label: { Image(systemName: "square.and.arrow.up").foregroundStyle(.blue) }.buttonStyle(.plain)
             }
         }
-        .contextMenu {
+        .onLongPressGesture(minimumDuration: 0.45) { showActions = true }
+        .confirmationDialog(localURL.lastPathComponent, isPresented: $showActions, titleVisibility: .visible) {
             if let onRename = onRename {
-                Button { onRename() } label: { Label("Rename", systemImage: "pencil") }
+                Button(L10n.t("重命名", "Rename")) { onRename() }
             }
-            Button(role: .destructive) { manager.deleteFile(localURL) } label: { Label("Delete", systemImage: "trash") }
+            Button(L10n.t("删除", "Delete"), role: .destructive) { manager.deleteFile(localURL) }
             if isArchive, let onInstall {
-                Button { onInstall(localURL) } label: {
-                    Label(L10n.t("安装（多任务启动）", "Install (Multitask)"), systemImage: "square.and.arrow.up")
-                }
+                Button(L10n.t("安装（多任务启动）", "Install (Multitask)")) { onInstall(localURL) }
             }
             if !isDirectory {
-                Button {
-                    shareFile()
-                } label: { Label("Share", systemImage: "square.and.arrow.up") }
+                Button(L10n.t("分享", "Share")) { shareFile() }
             }
+            Button(L10n.t("取消", "Cancel"), role: .cancel) { }
         }
         .disabled(isExtracting)
         .sheet(isPresented: $showShare) { if let u = tempURL { ShareSheet(activityItems: [u]) } }
@@ -1713,6 +1712,7 @@ struct SettingsView: View {
         Section("github token") {
             HStack(alignment: .firstTextBaseline) {
                 Text(gitHubToken.isEmpty ? L10n.t("未设置", "Not set") : L10n.t("已保存", "Saved"))
+                    .font(.headline)
                 Spacer(minLength: 8)
                 Text(tokenDetailText)
                     .font(.footnote)
@@ -1721,20 +1721,23 @@ struct SettingsView: View {
                     .lineLimit(2)
             }
             if !gitHubToken.isEmpty {
-                HStack(spacing: 10) {
+                HStack(spacing: 12) {
                     Button(L10n.t("校验", "Verify")) {
                         tokenValidation?.cancel()
                         Task { await validateTokenNow() }
                     }
                     .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .controlSize(.regular)
+                    .font(.body)
                     Spacer()
                     Button(L10n.t("删除", "Delete"), role: .destructive) {
                         clearToken()
                     }
                     .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .controlSize(.regular)
+                    .font(.body)
                 }
+                .padding(.vertical, 2)
             }
             TextField("github_pat_…", text: $gitHubToken)
                 .autocorrectionDisabled()
