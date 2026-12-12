@@ -1484,6 +1484,8 @@ class DownloadManager: NSObject, ObservableObject {
         return "LiveContainer/LCBoxInstall"
     }
 
+    static let downloadFinishedNotification = Notification.Name("LiveboxDownloadFinished")
+
     enum InstallResult {
         case handedOff
         case fileLevel
@@ -1504,6 +1506,9 @@ class DownloadManager: NSObject, ObservableObject {
         }
         if LCEnvironment.canInstallInPlace {
             let ok = await handOffToLiveContainer(ipa, app: target)
+            if ok, let bundleID = target?.bundleID ?? IPAValidation.bundleIdentifier(in: ipa) {
+                applyRepoDownloadRule(bundleID: bundleID, wasInstalled: target != nil, ipa: ipa)
+            }
             return ok ? .handedOff
                 : .failed(L10n.t("无法把安装请求交给 LiveContainer。", "Could not hand the install to LiveContainer."))
         }
@@ -1525,6 +1530,10 @@ class DownloadManager: NSObject, ObservableObject {
             }
             refreshInstalledApps()
             refreshFileList()
+            let bundleID = target?.bundleID ?? IPAValidation.bundleIdentifier(in: ipa)
+            if let bundleID {
+                applyRepoDownloadRule(bundleID: bundleID, wasInstalled: target != nil, ipa: ipa)
+            }
             return .fileLevel
         } catch FileLevelUpdateError.containerMissing {
             return .containerMissing
@@ -1539,6 +1548,22 @@ class DownloadManager: NSObject, ObservableObject {
     /// LiveContainer can read anything inside its own container, and this app is a guest inside
     /// it, so the normal download folder needs no copy at all. Only when the user pointed the
     /// download folder somewhere outside (iCloud, another app) do we park a copy it can read.
+    /// 从「GitHub 仓库」下载并安装的 ipa：新安装 → 绑定到该仓库（应用页「已绑定」），
+    /// 更新 → 把仓库收进「我的仓库」。
+    @MainActor
+    private func applyRepoDownloadRule(bundleID: String, wasInstalled: Bool, ipa: URL) {
+        guard let repo = RepoDownloadTracker.shared.repo(forLocalPath: ipa.path),
+              let ref = repo.ref else { return }
+        if wasInstalled {
+            RepoLibraryStore.shared.addMine(repo)
+            Logger.shared.log("RepoLibrary: added \(repo.fullName) (update)")
+        } else {
+            GitHubProvenanceStore.shared.setRef(ref, state: .confirmed, confidence: .download, for: bundleID)
+            GitHubProvenanceStore.shared.setAppName(repo.name, for: bundleID)
+            Logger.shared.log("RepoBind: \(bundleID) -> \(repo.fullName) (new install)")
+        }
+    }
+
     @discardableResult
     func handOffToLiveContainer(_ ipa: URL, app: LocalApp? = nil) async -> Bool {
         guard ipa.pathExtension.lowercased() == "ipa" else { return false }
@@ -2366,6 +2391,9 @@ extension DownloadManager: URLSessionDownloadDelegate {
                 let attributes = try? manager.attributesOfItem(atPath: finalURL.path)
                 let finishedSize = (attributes?[.size] as? NSNumber)?.int64Value ?? 0
                 self.recordDownload(url: sourceURL, fileName: finalName, state: .finished, bytes: finishedSize)
+                NotificationCenter.default.post(name: DownloadManager.downloadFinishedNotification,
+                                                object: finalURL,
+                                                userInfo: ["remote": sourceURL.absoluteString])
                 // Remember where this file really came from; provenance/GitHub binding relies on it.
                 self.remoteURLsByLocalPath[finalURL.path] = sourceURL.absoluteString
                 var map = self.remoteLocalMap

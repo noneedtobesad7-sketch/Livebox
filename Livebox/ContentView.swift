@@ -158,6 +158,9 @@ struct ContentView: View {
     
     var mainTabView: some View {
         TabView(selection: $selectedTab) {
+            GitHubRepoView()
+                .tabItem { Label(L10n.t("仓库", "Repos"), systemImage: "tray.full") }
+                .tag(4)
             StoreView(viewModel: viewModel)
                 .tabItem { Label("Store", systemImage: "bag") }
                 .tag(0)
