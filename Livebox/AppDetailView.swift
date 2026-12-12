@@ -229,6 +229,7 @@ struct DownloadButton: View {
     var compact: Bool = false
     @EnvironmentObject var downloadManager: DownloadManager
     @State private var showMultitaskGuide = false
+    @State private var showContainerWarning = false
     @State private var installProblem: String? = nil
 
     var body: some View {
@@ -284,7 +285,7 @@ struct DownloadButton: View {
                     }
                     .frame(width: compact ? 28 : 32, height: compact ? 28 : 32)
                 }
-            } else if pendingInstall, let localURL {
+            } else if pendingInstall, hasNewer, let localURL {
                 installButton(localURL)
             } else if hasNewer, let url = downloadURL {
                 downloadButton(title: L10n.t("更新", "Update"), url: url)
@@ -296,6 +297,8 @@ struct DownloadButton: View {
                     .padding(.vertical, 6)
                     .background(Color.gray.opacity(0.15))
                     .clipShape(Capsule())
+            } else if pendingInstall, let localURL {
+                installButton(localURL)
             } else if let url = downloadURL {
                 downloadButton(title: L10n.t("获取", "Get"), url: url)
             }
@@ -305,6 +308,12 @@ struct DownloadButton: View {
             Button((L10n.t("知道了", "OK")), role: .cancel) { }
         } message: {
             Text(LCEnvironment.guideText)
+        }
+        .alert(Text(L10n.t("无法保留数据容器", "Data container not found")), isPresented: $showContainerWarning) {
+            Button((L10n.t("知道了", "OK")), role: .cancel) { }
+        } message: {
+            Text(L10n.t("旧 .app 里没有 LCAppInfo.plist，文件级更新会新建空容器，因此已取消。",
+                        "The old .app has no LCAppInfo.plist, so a file-level update would create an empty container. Cancelled."))
         }
         .alert(Text(L10n.t("这个 ipa 装不了", "Cannot install this .ipa")), isPresented: Binding(
             get: { installProblem != nil },
@@ -319,20 +328,27 @@ struct DownloadButton: View {
     @ViewBuilder
     private func installButton(_ localURL: URL) -> some View {
         Button {
-            guard LCEnvironment.canInstallInPlace else { showMultitaskGuide = true; return }
-            if let problem = IPAValidation.problem(with: localURL) { installProblem = problem; return }
             Task {
                 let before = downloadManager.installedApps
                     .first { $0.bundleID == app.bundleIdentifier }
                     .flatMap { downloadManager.installDate(for: $0) }
-                let handedOff = await downloadManager.handOffToLiveContainer(localURL)
-                if handedOff {
+                let result = await downloadManager.installIPA(localURL)
+                switch result {
+                case .needsMultitask:
+                    showMultitaskGuide = true
+                case .containerMissing:
+                    showContainerWarning = true
+                case .failed(let message):
+                    installProblem = message
+                case .handedOff:
                     let publishedAt = app.versionDate.flatMap { ISO8601DateFormatter().date(from: $0) } ?? Date()
                     downloadManager.watchInstalledVersion(for: app.bundleIdentifier, from: nil) {
                         downloadManager.confirmInstallIfChanged(bundleID: app.bundleIdentifier,
                                                                 since: before,
                                                                 publishedAt: publishedAt)
                     }
+                case .fileLevel:
+                    break
                 }
             }
         } label: {

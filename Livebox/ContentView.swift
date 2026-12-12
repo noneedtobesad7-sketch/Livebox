@@ -594,6 +594,7 @@ struct InstalledAppItem: View {
     @State private var showSetupNeeded = false
     @State private var showManualSheet = false
     @State private var showFileUpdateImporter = false
+    @State private var showActions = false
     @AppStorage("kFileLevelUpdate") private var fileLevelUpdateEnabled = false
     
     var githubUpdate: GitHubUpdateInfo? {
@@ -615,6 +616,141 @@ struct InstalledAppItem: View {
     var confirmedSlug: String? {
         github.confirmedSlug(for: app.bundleID)
     }
+    private var actionsSheet: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack {
+                        Text(L10n.t("版本", "Version")).foregroundColor(.secondary)
+                        Spacer()
+                        Text(app.version ?? "-")
+                    }
+                    HStack {
+                        Text("Bundle ID").foregroundColor(.secondary)
+                        Spacer()
+                        Text(app.bundleID).font(.footnote)
+                    }
+                    if let slug = confirmedSlug {
+                        HStack {
+                            Text(L10n.t("更新源", "Update source")).foregroundColor(.secondary)
+                            Spacer()
+                            Text(slug).font(.footnote)
+                        }
+                    }
+                }
+                Section(L10n.t("搜索", "Search")) {
+                    Button {
+                        closeActions { viewModel.searchText = app.name; selectedTab = 0 }
+                    } label: {
+                        Label(L10n.t("按名称搜索", "Search by name"), systemImage: "magnifyingglass")
+                    }
+                    Button {
+                        closeActions { viewModel.searchText = app.bundleID; selectedTab = 0 }
+                    } label: {
+                        Label(L10n.t("按 Bundle ID 搜索", "Search by Bundle ID"), systemImage: "barcode.viewfinder")
+                    }
+                }
+                Section(L10n.t("更新源", "Update source")) {
+                    Button {
+                        closeActions { showManualSheet = true }
+                    } label: {
+                        Label(confirmedSlug == nil ? L10n.t("手动绑定更新源", "Bind update source")
+                                                   : L10n.t("更改更新源", "Change update source"),
+                              systemImage: "link")
+                    }
+                    Button {
+                        closeActions { Task { await github.recheckSource(for: app.bundleID) } }
+                    } label: {
+                        Label(L10n.t("重新确认更新源", "Re-confirm update source"),
+                              systemImage: "arrow.triangle.2.circlepath")
+                    }
+                    if fileLevelUpdateEnabled, !LCEnvironment.canInstallInPlace {
+                        Button {
+                            closeActions { showFileUpdateImporter = true }
+                        } label: {
+                            Label(L10n.t("文件级安装/更新（选 ipa）", "File-level install/update (pick ipa)"),
+                                  systemImage: "arrow.triangle.2.circlepath.circle")
+                        }
+                    }
+                }
+                Section(L10n.t("回退", "Rollback")) {
+                    if let retained = downloadManager.retainedBackup(for: app.bundleID) {
+                        Button {
+                            closeActions { downloadManager.restoreRetainedBackup(retained) }
+                        } label: {
+                            Label(L10n.t("回退到 \(retained.version ?? "上一版")", "Rollback to \(retained.version ?? "previous")"),
+                                  systemImage: "arrow.uturn.backward")
+                        }
+                    } else {
+                        Text(L10n.t("无可回退的 ipa", "No .ipa backup")).foregroundColor(.secondary)
+                    }
+                    if let snapshot = downloadManager.snapshots(for: app).first {
+                        Button {
+                            closeActions {
+                                do { try downloadManager.restoreSnapshot(snapshot) }
+                                catch {
+                                    NotificationManager.shared.show(
+                                        title: L10n.t("回退失败", "Rollback failed"),
+                                        message: error.localizedDescription,
+                                        type: .error)
+                                }
+                            }
+                        } label: {
+                            Label(L10n.t("回退到完整快照", "Rollback to full snapshot"), systemImage: "clock.arrow.circlepath")
+                        }
+                    } else {
+                        Text(L10n.t("无可回退的完整快照", "No full snapshot")).foregroundColor(.secondary)
+                    }
+                }
+                Section {
+                    Button {
+                        closeActions { shareLCAppInfo() }
+                    } label: {
+                        Label(L10n.t("分享 LCAppInfo.plist", "Share LCAppInfo.plist"), systemImage: "square.and.arrow.up")
+                    }
+                }
+                Section {
+                    Button(role: .destructive) {
+                        closeActions { downloadManager.deleteApp(app) }
+                    } label: {
+                        Label(L10n.t("删除应用", "Delete app"), systemImage: "trash")
+                    }
+                }
+            }
+            .navigationTitle(app.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L10n.t("完成", "Done")) { showActions = false }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func closeActions(_ action: @escaping () -> Void) {
+        showActions = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { action() }
+    }
+
+    private func shareLCAppInfo() {
+        let plistURL = app.url.appendingPathComponent("LCAppInfo.plist")
+        guard FileManager.default.fileExists(atPath: plistURL.path) else {
+            NotificationManager.shared.show(
+                title: L10n.t("没有 LCAppInfo.plist", "No LCAppInfo.plist"),
+                message: L10n.t("这个 .app 里没有 LCAppInfo.plist。", "This .app has no LCAppInfo.plist."),
+                type: .error)
+            return
+        }
+        let activityVC = UIActivityViewController(activityItems: [plistURL], applicationActivities: nil)
+        if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
+           let root = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController {
+            var presenter = root
+            while let presented = presenter.presentedViewController { presenter = presented }
+            presenter.present(activityVC, animated: true)
+        }
+    }
+
     var body: some View {
         Button {
             if downloadManager.hasLCAppInfo(bundleID: app.bundleID) {
@@ -647,83 +783,8 @@ struct InstalledAppItem: View {
             }
         }
         .buttonStyle(.plain)
-        .contextMenu {
-            Button(role: .destructive) { downloadManager.deleteApp(app) } label: { Label("Delete App", systemImage: "trash") }
-            Divider()
-            Button { viewModel.searchText = app.name; selectedTab = 0 } label: { Label("Search Name", systemImage: "magnifyingglass") }
-            Button { viewModel.searchText = app.bundleID; selectedTab = 0 } label: { Label("Search Bundle ID", systemImage: "barcode.viewfinder") }
-            Divider()
-            if let ver = app.version { Button(L10n.t("版本：\(ver)", "Version: \(ver)")) {}.disabled(true) }
-            Button(L10n.t("Bundle ID：\(app.bundleID)", "Bundle: \(app.bundleID)")) {}.disabled(true)
-            if let slug = confirmedSlug {
-                Button(L10n.t("源：\(slug)", "Source: \(slug)")) {}.disabled(true)
-            }
-            Button {
-                showManualSheet = true
-            } label: {
-                Label(confirmedSlug == nil ? "Bind Update Source" : "Change Update Source", systemImage: "link")
-            }
-            Button {
-                Task { await github.recheckSource(for: app.bundleID) }
-            } label: {
-                Label("Re-confirm Update Source", systemImage: "arrow.triangle.2.circlepath")
-            }
-            // Rollback entries stay visible: greyed out instead of disappearing.
-            if let retained = downloadManager.retainedBackup(for: app.bundleID) {
-                Button {
-                    downloadManager.restoreRetainedBackup(retained)
-                } label: {
-                    Label(L10n.t("回退到 \(retained.version ?? "上一版")", "Rollback to \(retained.version ?? "previous")"),
-                          systemImage: "arrow.uturn.backward")
-                }
-            } else {
-                Button {} label: {
-                    Label(L10n.t("无可回退的 ipa", "No .ipa backup"), systemImage: "arrow.uturn.backward")
-                }
-                .disabled(true)
-            }
-            if let snapshot = downloadManager.snapshots(for: app).first {
-                Button {
-                    do {
-                        try downloadManager.restoreSnapshot(snapshot)
-                    } catch {
-                        NotificationManager.shared.show(
-                            title: L10n.t("回退失败", "Rollback failed"),
-                            message: error.localizedDescription,
-                            type: .error)
-                    }
-                } label: {
-                    Label(L10n.t("回退到完整快照", "Rollback to full snapshot"), systemImage: "clock.arrow.circlepath")
-                }
-            } else {
-                Button {} label: {
-                    Label(L10n.t("无可回退的完整快照", "No full snapshot"), systemImage: "clock.arrow.circlepath")
-                }
-                .disabled(true)
-            }
-            Button(L10n.t("文件：\(app.url.lastPathComponent)", "File: \(app.url.lastPathComponent)")) {}.disabled(true)
-            Button {
-                let plistURL = app.url.appendingPathComponent("LCAppInfo.plist")
-                if FileManager.default.fileExists(atPath: plistURL.path) {
-                    let activityVC = UIActivityViewController(activityItems: [plistURL], applicationActivities: nil)
-                    if let windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
-                       let rootVC = windowScene.windows.first?.rootViewController {
-                        rootVC.present(activityVC, animated: true)
-                    }
-                }
-            } label: {
-                Label(L10n.t("分享 LCAppInfo.plist", "Share LCAppInfo.plist"), systemImage: "square.and.arrow.up")
-            }
-            if fileLevelUpdateEnabled, !LCEnvironment.canInstallInPlace,
-               downloadManager.hasLCAppInfo(bundleID: app.bundleID) {
-                Button {
-                    showFileUpdateImporter = true
-                } label: {
-                    Label(L10n.t("实验性：文件级更新（选 ipa）", "Experimental: file-level update (pick ipa)"),
-                          systemImage: "arrow.triangle.2.circlepath.circle")
-                }
-            }
-        }
+        .onLongPressGesture(minimumDuration: 0.45) { showActions = true }
+        .sheet(isPresented: $showActions) { actionsSheet }
         .alert("Setup Required", isPresented: $showSetupNeeded) {
             Button("Open LiveContainer") {
                 let urlString = "livecontainer://livecontainer-launch?bundle-name=\(app.url.lastPathComponent)"
@@ -876,15 +937,20 @@ struct DirectDownloadView: View {
         } else {
             ForEach(files, id: \.self) { file in
                 FileRow(localURL: file, onInstall: { url in
-                    guard LCEnvironment.canInstallInPlace else {
-                        installBlocked = true
-                        return
+                    Task {
+                        let result = await downloadManager.installIPA(url)
+                        switch result {
+                        case .handedOff, .fileLevel:
+                            break
+                        case .needsMultitask:
+                            installBlocked = true
+                        case .containerMissing:
+                            installProblem = L10n.t("旧 .app 里没有 LCAppInfo.plist，已取消。",
+                                                    "The old .app has no LCAppInfo.plist. Cancelled.")
+                        case .failed(let message):
+                            installProblem = message
+                        }
                     }
-                    if let problem = IPAValidation.problem(with: url) {
-                        installProblem = problem
-                        return
-                    }
-                    Task { _ = await downloadManager.handOffToLiveContainer(url) }
                 })
             }
         }
@@ -1041,21 +1107,20 @@ struct DirectDownloadView: View {
                             renamingFile = file
                             newFileName = file.lastPathComponent
                         }, onInstall: { url in
-                            guard LCEnvironment.canInstallInPlace else {
-                                installBlocked = true
-                                return
-                            }
-                            if let problem = IPAValidation.problem(with: url) {
-                                installProblem = problem
-                                return
-                            }
                             Task {
-                                let handedOff = await downloadManager.handOffToLiveContainer(url)
-                                if handedOff {
+                                let result = await downloadManager.installIPA(url)
+                                switch result {
+                                case .handedOff:
                                     downloadManager.watchNewInstalls()
-                                } else {
-                                    installProblem = L10n.t("无法把安装请求交给 LiveContainer，请确认已选择 LC 目录并处于多任务模式。",
-                                                            "Could not hand the install to LiveContainer. Check the LC folder and multitask mode.")
+                                case .fileLevel:
+                                    break
+                                case .needsMultitask:
+                                    installBlocked = true
+                                case .containerMissing:
+                                    installProblem = L10n.t("旧 .app 里没有 LCAppInfo.plist，已取消。",
+                                                            "The old .app has no LCAppInfo.plist. Cancelled.")
+                                case .failed(let message):
+                                    installProblem = message
                                 }
                             }
                         })
@@ -1355,7 +1420,7 @@ struct FileRow: View {
             }
             Button(L10n.t("删除", "Delete"), role: .destructive) { manager.deleteFile(localURL) }
             if isArchive, let onInstall {
-                Button(L10n.t("安装（多任务启动）", "Install (Multitask)")) { onInstall(localURL) }
+                Button(L10n.t("安装", "Install")) { onInstall(localURL) }
             }
             if !isDirectory {
                 Button(L10n.t("分享", "Share")) { shareFile() }
@@ -1643,9 +1708,9 @@ struct SettingsView: View {
                      : L10n.t("未启用", "Disabled"))
                     .foregroundColor(LCEnvironment.canInstallInPlace ? .green : .secondary)
             }
-            Toggle(L10n.t("实验性：文件级更新", "Experimental: file-level update"), isOn: $fileLevelUpdateEnabled)
+            Toggle(L10n.t("文件级安装更新", "File-level install & update"), isOn: $fileLevelUpdateEnabled)
                 .disabled(LCEnvironment.canInstallInPlace)
-            Text(L10n.t("多任务未启用时，可以直接用新 ipa 替换 .app（保留原数据容器），不走 LiveContainer 安装；多任务启用时此开关不可用。替换前先退出被更新的 App，并建议做一次完整快照。",
+            Text(L10n.t("多任务未启用时，安装与更新都直接用新 ipa 的 .app 替换（更新时保留原数据容器），不走 LiveContainer；多任务启用时此开关不可用。安装前请退出被更新的 App，并建议先做一次完整快照。",
                         "When multitask is off, replace the .app directly from a new ipa (keeping the data container) instead of using LiveContainer's installer. Unavailable while multitask is on. Take a full snapshot first."))
                 .font(.caption).foregroundColor(.secondary)
         }

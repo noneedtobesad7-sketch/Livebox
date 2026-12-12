@@ -616,12 +616,6 @@ struct InstalledAppsView: View {
                         candidate: github.candidate(for: app.bundleID),
                         onDownload: { downloadManager.startDownload(url: $0) },
                         onInstall: { file in
-                            // A single-task guest gets "restart to install" from LC's hook, so ask
-                            // for multitask instead of firing a URL that can never work.
-                            guard LCEnvironment.canInstallInPlace else {
-                                showMultitaskGuide = true
-                                return
-                            }
                             guard !downloadManager.isHandingOff else { return }
                             if let problem = IPAValidation.problem(with: file) {
                                 NotificationManager.shared.show(
@@ -886,12 +880,14 @@ struct InstalledAppsView: View {
         }
     }
 
-    /// Hand the .ipa to LiveContainer and remember which release we installed.
+    /// Install/update through the shared entry: LC hand-off when multitask is on, file-level
+    /// replacement when it is off and the switch is enabled.
     private func performInstall(file: URL, app: LocalApp) {
         Task {
             let before = downloadManager.installDate(for: app)
-            let handedOff = await downloadManager.handOffToLiveContainer(file, app: app)
-            if handedOff {
+            let result = await downloadManager.installIPA(file, app: app)
+            switch result {
+            case .handedOff:
                 ExternalLinkStore.shared.clearUpdate(bundleID: app.bundleID)
                 let publishedAt = github.updates[app.bundleID]?.publishedAt ?? Date()
                 downloadManager.watchInstalledVersion(for: app.bundleID, from: app.version) {
@@ -899,11 +895,25 @@ struct InstalledAppsView: View {
                                                             since: before,
                                                             publishedAt: publishedAt)
                 }
-            } else {
+            case .fileLevel:
+                ExternalLinkStore.shared.clearUpdate(bundleID: app.bundleID)
+                NotificationManager.shared.show(
+                    title: L10n.t("已安装", "Installed"),
+                    message: L10n.t("\(app.name) 已用文件级方式安装，数据容器保留。",
+                                    "\(app.name) installed via file-level replacement; data container kept."),
+                    type: .success)
+            case .needsMultitask:
+                showMultitaskGuide = true
+            case .containerMissing:
+                NotificationManager.shared.show(
+                    title: L10n.t("无法保留数据容器", "Data container not found"),
+                    message: L10n.t("旧 .app 里没有 LCAppInfo.plist，已取消。",
+                                    "The old .app has no LCAppInfo.plist. Cancelled."),
+                    type: .error)
+            case .failed(let message):
                 NotificationManager.shared.show(
                     title: L10n.t("安装失败", "Install failed"),
-                    message: L10n.t("无法把安装请求交给 LiveContainer，请确认已选择 LC 目录并处于多任务模式。",
-                                    "Could not hand the install to LiveContainer. Check the LC folder and multitask mode."),
+                    message: message,
                     type: .error)
             }
         }
@@ -912,7 +922,8 @@ struct InstalledAppsView: View {
     /// Serial batch update: LiveContainer's install dialog takes over the screen, so the next app
     /// may only be handed over once the previous one really finished.
     private func startBatchUpdate(_ apps: [LocalApp]) {
-        guard LCEnvironment.canInstallInPlace else {
+        if !LCEnvironment.canInstallInPlace,
+           !UserDefaults.standard.bool(forKey: "kFileLevelUpdate") {
             showMultitaskGuide = true
             return
         }
@@ -936,29 +947,39 @@ struct InstalledAppsView: View {
             return
         }
         Task {
-            let handedOff = await downloadManager.handOffToLiveContainer(file, app: app)
-            guard handedOff else {
-                batchQueue = []
-                return
-            }
-            ExternalLinkStore.shared.clearUpdate(bundleID: app.bundleID)
-            batchDone += 1
-            NotificationManager.shared.show(
-                title: L10n.t("全部安装", "Install All"),
-                message: L10n.t("已交给 LiveContainer：\(batchDone)/\(batchTotal)",
-                                "Handed to LiveContainer: \(batchDone)/\(batchTotal)"),
-                type: .info)
-            downloadManager.watchInstalledVersion(for: app.bundleID, from: before, timeout: 120) {
-                Task { @MainActor in
-                    let installed = downloadManager.installedApps
-                        .first { $0.bundleID == app.bundleID }?.version
-                    if installed == before {
-                        // No callback from LC: ask instead of firing the next URL, which LC drops.
-                        batchStalled = app
-                    } else {
-                        runNextBatchUpdate()
+            let result = await downloadManager.installIPA(file, app: app)
+            switch result {
+            case .handedOff:
+                ExternalLinkStore.shared.clearUpdate(bundleID: app.bundleID)
+                batchDone += 1
+                NotificationManager.shared.show(
+                    title: L10n.t("全部安装", "Install All"),
+                    message: L10n.t("已交给 LiveContainer：\(batchDone)/\(batchTotal)",
+                                    "Handed to LiveContainer: \(batchDone)/\(batchTotal)"),
+                    type: .info)
+                downloadManager.watchInstalledVersion(for: app.bundleID, from: before, timeout: 120) {
+                    Task { @MainActor in
+                        let installed = downloadManager.installedApps
+                            .first { $0.bundleID == app.bundleID }?.version
+                        if installed == before {
+                            // No callback from LC: ask instead of firing the next URL, which LC drops.
+                            batchStalled = app
+                        } else {
+                            runNextBatchUpdate()
+                        }
                     }
                 }
+            case .fileLevel:
+                ExternalLinkStore.shared.clearUpdate(bundleID: app.bundleID)
+                batchDone += 1
+                NotificationManager.shared.show(
+                    title: L10n.t("全部安装", "Install All"),
+                    message: L10n.t("已完成：\(batchDone)/\(batchTotal)",
+                                    "Installed: \(batchDone)/\(batchTotal)"),
+                    type: .info)
+                runNextBatchUpdate()
+            default:
+                batchQueue = []
             }
         }
     }

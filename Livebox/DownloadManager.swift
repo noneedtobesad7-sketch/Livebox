@@ -1490,6 +1490,56 @@ class DownloadManager: NSObject, ObservableObject {
     /// it, so the normal download folder needs no copy at all. Only when the user pointed the
     /// download folder somewhere outside (iCloud, another app) do we park a copy it can read.
     @discardableResult
+    enum InstallResult {
+        case handedOff
+        case fileLevel
+        case needsMultitask
+        case containerMissing
+        case failed(String)
+    }
+
+    /// 安装/更新的唯一入口：多任务启用时交给 LC；未启用且「文件级安装更新」开关打开时
+    /// 直接替换/放进 Applications；否则要求多任务。
+    @MainActor
+    func installIPA(_ ipa: URL, app: LocalApp? = nil) async -> InstallResult {
+        if let problem = IPAValidation.problem(with: ipa) {
+            return .failed(problem)
+        }
+        let target = app ?? installedApps.first {
+            $0.bundleID == (IPAValidation.bundleIdentifier(in: ipa) ?? "")
+        }
+        if LCEnvironment.canInstallInPlace {
+            let ok = await handOffToLiveContainer(ipa, app: target)
+            return ok ? .handedOff
+                : .failed(L10n.t("无法把安装请求交给 LiveContainer。", "Could not hand the install to LiveContainer."))
+        }
+        guard UserDefaults.standard.bool(forKey: "kFileLevelUpdate") else { return .needsMultitask }
+        do {
+            let version = IPAValidation.shortVersion(in: ipa) ?? target?.version ?? "?"
+            if let target {
+                try FileLevelUpdater.shared.update(app: target, ipaURL: ipa)
+                if backupIPABeforeUpdate { archiveIPABeforeInstall(ipa, app: target) }
+                InstalledReleaseStore.shared.set(target.bundleID, publishedAt: Date())
+                Logger.shared.log("Install (file-level): \(target.bundleID) -> \(version)")
+            } else {
+                guard let bundleID = IPAValidation.bundleIdentifier(in: ipa) else {
+                    return .failed(L10n.t("这个 ipa 里没有 Bundle ID。", "This ipa has no bundle ID."))
+                }
+                try FileLevelUpdater.shared.install(ipaURL: ipa, bundleID: bundleID, appsFolder: currentAppsFolder)
+                InstalledReleaseStore.shared.set(bundleID, publishedAt: Date())
+                Logger.shared.log("Install (file-level, new): \(bundleID) -> \(version)")
+            }
+            refreshInstalledApps()
+            refreshFileList()
+            return .fileLevel
+        } catch FileLevelUpdateError.containerMissing {
+            return .containerMissing
+        } catch {
+            Logger.shared.error("File-level install failed: \(error.localizedDescription)")
+            return .failed(error.localizedDescription)
+        }
+    }
+
     func handOffToLiveContainer(_ ipa: URL, app: LocalApp? = nil) async -> Bool {
         guard ipa.pathExtension.lowercased() == "ipa" else { return false }
         // Callers such as the store detail page do not pass an app; without this lookup the whole
