@@ -1484,12 +1484,6 @@ class DownloadManager: NSObject, ObservableObject {
         return "LiveContainer/LCBoxInstall"
     }
 
-    /// Opens LiveContainer's install flow for this .ipa.
-    ///
-    /// LiveContainer can read anything inside its own container, and this app is a guest inside
-    /// it, so the normal download folder needs no copy at all. Only when the user pointed the
-    /// download folder somewhere outside (iCloud, another app) do we park a copy it can read.
-    @discardableResult
     enum InstallResult {
         case handedOff
         case fileLevel
@@ -1540,6 +1534,12 @@ class DownloadManager: NSObject, ObservableObject {
         }
     }
 
+    /// Opens LiveContainer's install flow for this .ipa.
+    ///
+    /// LiveContainer can read anything inside its own container, and this app is a guest inside
+    /// it, so the normal download folder needs no copy at all. Only when the user pointed the
+    /// download folder somewhere outside (iCloud, another app) do we park a copy it can read.
+    @discardableResult
     func handOffToLiveContainer(_ ipa: URL, app: LocalApp? = nil) async -> Bool {
         guard ipa.pathExtension.lowercased() == "ipa" else { return false }
         // Callers such as the store detail page do not pass an app; without this lookup the whole
