@@ -593,6 +593,8 @@ struct InstalledAppItem: View {
     @EnvironmentObject var downloadManager: DownloadManager
     @State private var showSetupNeeded = false
     @State private var showManualSheet = false
+    @State private var showFileUpdateImporter = false
+    @AppStorage("kFileLevelUpdate") private var fileLevelUpdateEnabled = false
     
     var githubUpdate: GitHubUpdateInfo? {
         github.updates[app.bundleID]
@@ -712,6 +714,15 @@ struct InstalledAppItem: View {
             } label: {
                 Label(L10n.t("分享 LCAppInfo.plist", "Share LCAppInfo.plist"), systemImage: "square.and.arrow.up")
             }
+            if fileLevelUpdateEnabled, !LCEnvironment.canInstallInPlace,
+               downloadManager.hasLCAppInfo(bundleID: app.bundleID) {
+                Button {
+                    showFileUpdateImporter = true
+                } label: {
+                    Label(L10n.t("实验性：文件级更新（选 ipa）", "Experimental: file-level update (pick ipa)"),
+                          systemImage: "arrow.triangle.2.circlepath.circle")
+                }
+            }
         }
         .alert("Setup Required", isPresented: $showSetupNeeded) {
             Button("Open LiveContainer") {
@@ -724,6 +735,25 @@ struct InstalledAppItem: View {
         }
         .sheet(isPresented: $showManualSheet) {
             ManualSourceSheet(app: app, viewModel: viewModel)
+        }
+        .fileImporter(isPresented: $showFileUpdateImporter, allowedContentTypes: [.data, .archive]) { result in
+            guard case .success(let url) = result else { return }
+            Task {
+                do {
+                    try FileLevelUpdater.shared.update(app: app, ipaURL: url)
+                    downloadManager.refreshInstalledApps()
+                    NotificationManager.shared.show(
+                        title: L10n.t("已替换", "Replaced"),
+                        message: L10n.t("\(app.name) 已替换为新 ipa 的 .app，数据容器保持不变。",
+                                        "\(app.name) was replaced with the new .app; the data container was kept."),
+                        type: .success)
+                } catch {
+                    NotificationManager.shared.show(
+                        title: L10n.t("文件级更新失败", "File-level update failed"),
+                        message: error.localizedDescription,
+                        type: .error)
+                }
+            }
         }
     }
 }
@@ -1379,6 +1409,7 @@ struct SettingsView: View {
     @AppStorage("kBoundFeedRefreshDays") private var boundFeedRefreshDays: Int = 1
     @AppStorage("kRefreshIncludesExternalLinks") private var refreshIncludesExternalLinks = true
     @AppStorage("kStoreIncludePrereleases") private var storeIncludePrereleases = true
+    @AppStorage("kFileLevelUpdate") private var fileLevelUpdateEnabled = false
     @AppStorage("kUpdateCheckIncludesExternalLinks") private var updateCheckIncludesExternalLinks = true
     @AppStorage("kUpdateCheckSeconds") private var updateCheckSeconds = 28800
     @AppStorage("kUpdateCheckSeconds2") private var updateCheckSeconds2 = 28800
@@ -1612,6 +1643,11 @@ struct SettingsView: View {
                      : L10n.t("未启用", "Disabled"))
                     .foregroundColor(LCEnvironment.canInstallInPlace ? .green : .secondary)
             }
+            Toggle(L10n.t("实验性：文件级更新", "Experimental: file-level update"), isOn: $fileLevelUpdateEnabled)
+                .disabled(LCEnvironment.canInstallInPlace)
+            Text(L10n.t("多任务未启用时，可以直接用新 ipa 替换 .app（保留原数据容器），不走 LiveContainer 安装；多任务启用时此开关不可用。替换前先退出被更新的 App，并建议做一次完整快照。",
+                        "When multitask is off, replace the .app directly from a new ipa (keeping the data container) instead of using LiveContainer's installer. Unavailable while multitask is on. Take a full snapshot first."))
+                .font(.caption).foregroundColor(.secondary)
         }
     }
 
