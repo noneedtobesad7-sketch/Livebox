@@ -728,6 +728,15 @@ struct InstalledAppItem: View {
         .presentationDetents([.medium, .large])
     }
 
+    private func openApp() {
+        if downloadManager.hasLCAppInfo(bundleID: app.bundleID) {
+            let urlString = "livecontainer://livecontainer-launch?bundle-name=\(app.url.lastPathComponent)"
+            if let url = URL(string: urlString) { UIApplication.shared.open(url) }
+        } else {
+            showSetupNeeded = true
+        }
+    }
+
     private func closeActions(_ action: @escaping () -> Void) {
         showActions = false
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { action() }
@@ -752,15 +761,7 @@ struct InstalledAppItem: View {
     }
 
     var body: some View {
-        Button {
-            if downloadManager.hasLCAppInfo(bundleID: app.bundleID) {
-                let urlString = "livecontainer://livecontainer-launch?bundle-name=\(app.url.lastPathComponent)"
-                if let url = URL(string: urlString) { UIApplication.shared.open(url) }
-            } else {
-                showSetupNeeded = true
-            }
-        } label: {
-            VStack(spacing: 6) {
+        VStack(spacing: 6) {
                 ZStack(alignment: .topTrailing) {
                     if let icon = app.iconURL, let data = try? Data(contentsOf: icon), let img = UIImage(data: data) {
                         Image(uiImage: img).resizable().frame(width: 70, height: 70).cornerRadius(14)
@@ -781,8 +782,8 @@ struct InstalledAppItem: View {
                     Color.clear.frame(height: 14)
                 }
             }
-        }
-        .buttonStyle(.plain)
+        .contentShape(Rectangle())
+        .onTapGesture { openApp() }
         .onLongPressGesture(minimumDuration: 0.45) { showActions = true }
         .sheet(isPresented: $showActions) { actionsSheet }
         .alert("Setup Required", isPresented: $showSetupNeeded) {
