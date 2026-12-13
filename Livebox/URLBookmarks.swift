@@ -171,7 +171,7 @@ struct BrowserSheet: View {
                 return host == domain || host.hasSuffix("." + domain)
             }
             DispatchQueue.main.async {
-                downloadManager.startDownload(url: url, cookies: matching)
+                downloadManager.startDownload(url: url, cookies: matching, notify: false)
             }
         }
     }

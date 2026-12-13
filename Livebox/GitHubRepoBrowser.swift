@@ -242,41 +242,6 @@ final class RepoLibraryStore: ObservableObject {
     }
 }
 
-// MARK: - Download → bind / library
-
-@MainActor
-final class RepoDownloadTracker {
-    static let shared = RepoDownloadTracker()
-
-    private var pendingByRemote: [String: RepoRecord] = [:]
-    private var byLocalPath: [String: RepoRecord] = [:]
-
-    private init() {
-        NotificationCenter.default.addObserver(forName: DownloadManager.downloadFinishedNotification,
-                                               object: nil, queue: .main) { [weak self] note in
-            Task { @MainActor in self?.handle(note) }
-        }
-    }
-
-    func register(remoteURL: String, repo: RepoRecord) {
-        pendingByRemote[remoteURL] = repo
-    }
-
-    func repo(forLocalPath path: String) -> RepoRecord? {
-        byLocalPath[path]
-    }
-
-    private func handle(_ note: Notification) {
-        guard let remote = note.userInfo?["remote"] as? String,
-              let local = note.object as? URL,
-              let repo = pendingByRemote[remote] else { return }
-        pendingByRemote[remote] = nil
-        byLocalPath[local.path] = repo
-        Logger.shared.log("RepoDownload: \(repo.fullName) -> \(local.lastPathComponent)")
-    }
-}
-
-
 // MARK: - Repo icons
 
 /// GitHub does not expose an app icon; the only image in the API is the owner avatar.
@@ -424,6 +389,7 @@ struct GitHubRepoView: View {
     @ObservedObject private var library = RepoLibraryStore.shared
     @ObservedObject private var repoIcons = RepoIconResolver.shared
     @State private var detail: GitHubRepoSummary? = nil
+    @State private var bindTarget: RepoRecord? = nil
 
     var body: some View {
         NavigationStack {
@@ -475,6 +441,14 @@ struct GitHubRepoView: View {
             .sheet(item: $detail) { repo in
                 RepoDetailView(repo: repo, onlyIPA: model.onlyIPA)
                     .environmentObject(downloadManager)
+            }
+            .sheet(item: $bindTarget) { record in
+                BindRepoSheet(record: record, apps: downloadManager.installedApps) { app in
+                    if let ref = record.ref {
+                        confirmBinding(ref: ref, record: record, bundleID: app.bundleID)
+                    }
+                    bindTarget = nil
+                }
             }
         }
     }
@@ -672,7 +646,7 @@ struct GitHubRepoView: View {
                         }
                         .buttonStyle(.plain)
                         .listRowBackground(Color.clear)
-                        .contextMenu {
+                        .swipeActions(edge: .leading, allowsFullSwipe: false) {
                             Button(role: .destructive) {
                                 if model.listMode == .followed {
                                     library.toggleFollow(record)
@@ -680,17 +654,48 @@ struct GitHubRepoView: View {
                                     library.removeMine(record)
                                 }
                             } label: {
-                                Label(model.listMode == .followed
-                                      ? L10n.t("取消关注", "Unfollow")
-                                      : L10n.t("从我的仓库移除", "Remove from my repos"),
-                                      systemImage: "trash")
+                                Label(L10n.t("移除", "Remove"), systemImage: "trash")
                             }
+                        }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button {
+                                bind(record)
+                            } label: {
+                                Label(L10n.t("绑定", "Bind"), systemImage: "link")
+                            }
+                            .tint(.accentColor)
                         }
                     }
                 }
                 .listStyle(.plain)
             }
         }
+    }
+
+    private func bind(_ record: RepoRecord) {
+        guard let ref = record.ref else { return }
+        if let existing = GitHubProvenanceStore.shared.sources.first(where: { $0.value.ref == ref })?.key {
+            confirmBinding(ref: ref, record: record, bundleID: existing)
+            return
+        }
+        let matches = downloadManager.installedApps.filter {
+            $0.name.caseInsensitiveCompare(record.name) == .orderedSame
+        }
+        if matches.count == 1, let app = matches.first {
+            confirmBinding(ref: ref, record: record, bundleID: app.bundleID)
+        } else {
+            bindTarget = record
+        }
+    }
+
+    private func confirmBinding(ref: GitHubSourceRef, record: RepoRecord, bundleID: String) {
+        GitHubProvenanceStore.shared.setRef(ref, state: .confirmed, confidence: .manual, for: bundleID)
+        GitHubProvenanceStore.shared.setAppName(record.name, for: bundleID)
+        Logger.shared.log("RepoBind(manual): \(bundleID) -> \(record.fullName)")
+        NotificationManager.shared.show(
+            title: L10n.t("已绑定", "Bound"),
+            message: "\(record.name) → \(bundleID)",
+            type: .success)
     }
 
     private func repoRow(_ record: RepoRecord) -> some View {
@@ -897,31 +902,11 @@ struct RepoDetailView: View {
             ScrollView(.vertical, showsIndicators: assets.count > 3) {
                 VStack(spacing: 0) {
                     ForEach(assets, id: \.browserDownloadURL) { asset in
-                        HStack {
-                            Image(systemName: asset.name.lowercased().hasSuffix(".ipa") ? "archivebox.fill" : "doc")
-                                .foregroundColor(.blue)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(asset.name).font(.caption).lineLimit(1)
-                                if let size = asset.size {
-                                    Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
-                                        .font(.caption2).foregroundColor(.secondary)
-                                }
-                            }
-                            Spacer()
-                            Button(L10n.t("下载", "Download")) {
-                                if let url = URL(string: asset.browserDownloadURL) {
-                                    RepoDownloadTracker.shared.register(remoteURL: asset.browserDownloadURL, repo: record)
-                                    downloadManager.startDownload(url: url)
-                                }
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                        }
-                        .frame(height: 44)
+                        assetRow(asset, release: release)
                     }
                 }
             }
-            .frame(height: min(CGFloat(assets.count), 3) * 44)
+            .frame(height: min(CGFloat(assets.count), 3) * 48)
             .scrollDisabled(assets.count <= 3)
         }
         .padding(12)
@@ -989,6 +974,91 @@ struct RepoDetailView: View {
         return "https://raw.githubusercontent.com/\(ref.slug)/HEAD/\(s)"
     }
 
+    private var boundBundleID: String? {
+        GitHubProvenanceStore.shared.sources.first { $0.value.ref == repo.ref }?.key
+    }
+
+    private func assetVersion(_ asset: GitHubRelease.Asset, release: GitHubRelease) -> String? {
+        if let range = asset.name.range(of: #"(\d+(?:\.\d+)+)"#, options: .regularExpression) {
+            return String(asset.name[range])
+        }
+        let tag = release.tagName.trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
+        return tag.isEmpty ? nil : tag
+    }
+
+    private func assetRow(_ asset: GitHubRelease.Asset, release: GitHubRelease) -> some View {
+        HStack {
+            Image(systemName: asset.name.lowercased().hasSuffix(".ipa") ? "archivebox.fill" : "doc")
+                .foregroundColor(.blue)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(asset.name).font(.caption).lineLimit(1)
+                if let size = asset.size {
+                    Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
+                        .font(.caption2).foregroundColor(.secondary)
+                }
+            }
+            Spacer()
+            assetControl(asset, release: release)
+        }
+        .frame(height: 48)
+    }
+
+    @ViewBuilder
+    private func assetControl(_ asset: GitHubRelease.Asset, release: GitHubRelease) -> some View {
+        let assetURL = URL(string: asset.browserDownloadURL)
+        let local = assetURL.flatMap { downloadManager.getLocalFile(for: $0) }
+        let version = assetVersion(asset, release: release)
+        let installed = boundBundleID.flatMap { downloadManager.getInstalledVersion(bundleID: $0) }
+        let isIPA = asset.name.lowercased().hasSuffix(".ipa")
+
+        if let url = assetURL, case .downloading(let progress, _, _) = downloadManager.getStatus(for: url) {
+            ZStack {
+                Circle().stroke(lineWidth: 3).opacity(0.2).foregroundColor(.blue)
+                Circle().trim(from: 0, to: CGFloat(max(0.01, progress)))
+                    .stroke(style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                    .foregroundColor(.blue)
+                    .rotationEffect(Angle(degrees: -90))
+                Text("\(Int(progress * 100))%").font(.system(size: 8)).foregroundColor(.blue)
+            }
+            .frame(width: 30, height: 30)
+        } else if let local, isIPA {
+            if let installed, let version, installed == version {
+                Text(L10n.t("已安装", "Installed")).font(.caption.bold()).foregroundColor(.secondary)
+            } else {
+                Button(L10n.t("安装", "Install")) { install(local) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+        } else if isIPA, let installed, let version, installed == version {
+            Text(L10n.t("已安装", "Installed")).font(.caption.bold()).foregroundColor(.secondary)
+        } else if isIPA, let installed, let version, VersionText.isNewer(version, than: installed) {
+            Button(L10n.t("更新", "Update")) { download(asset) }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+        } else {
+            Button(L10n.t("下载", "Download")) { download(asset) }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+        }
+    }
+
+    private func download(_ asset: GitHubRelease.Asset) {
+        guard let url = URL(string: asset.browserDownloadURL) else { return }
+        downloadManager.startDownload(url: url, notify: false)
+    }
+
+    private func install(_ file: URL) {
+        Task {
+            let result = await downloadManager.installIPA(file)
+            if case .failed(let message) = result {
+                NotificationManager.shared.show(
+                    title: L10n.t("安装失败", "Install failed"),
+                    message: message,
+                    type: .error)
+            }
+        }
+    }
+
     private func loadReleases() async {
         loading = true
         defer { loading = false }
@@ -997,6 +1067,43 @@ struct RepoDetailView: View {
             releases = try await GitHubAPI.fetchReleases(ref, token: UserDefaults.standard.string(forKey: "kGitHubToken"))
         } catch {
             errorText = error.localizedDescription
+        }
+    }
+}
+
+
+struct BindRepoSheet: View {
+    let record: RepoRecord
+    let apps: [LocalApp]
+    var onPick: (LocalApp) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if apps.isEmpty {
+                    Text(L10n.t("没有已安装的 App", "No installed apps"))
+                        .foregroundColor(.secondary)
+                }
+                ForEach(apps) { app in
+                    Button {
+                        onPick(app)
+                        dismiss()
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(app.name)
+                            Text(app.bundleID).font(.caption).foregroundColor(.secondary)
+                        }
+                    }
+                }
+            }
+            .navigationTitle(L10n.t("绑定到 App", "Bind to app"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L10n.t("取消", "Cancel")) { dismiss() }
+                }
+            }
         }
     }
 }
