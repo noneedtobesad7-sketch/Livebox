@@ -1141,7 +1141,7 @@ class DownloadManager: NSObject, ObservableObject {
         refreshInstalledApps()
     }
     
-    func startDownload(url: URL) {
+    func startDownload(url: URL, cookies: [HTTPCookie] = []) {
         if let existing = getLocalFile(for: url) {
             // Same URL and file name does not mean "this release": rolling tags reuse both. The
             // caller only reaches this path for a release it considers downloadable, so drop the
@@ -1165,7 +1165,11 @@ class DownloadManager: NSObject, ObservableObject {
                 task.resume()
                 downloadStates[url] = .downloading(progress: 0.0, written: 0, total: -1)
             } else {
-                let task = urlSession.downloadTask(with: url)
+                var request = URLRequest(url: url)
+                for (key, value) in HTTPCookie.requestHeaderFields(with: cookies) {
+                    request.setValue(value, forHTTPHeaderField: key)
+                }
+                let task = urlSession.downloadTask(with: request)
                 tasks[url] = task
                 task.resume()
                 downloadStates[url] = .downloading(progress: 0.0, written: 0, total: -1)

@@ -31,10 +31,7 @@ struct GitHubRepoSummary: Codable, Identifiable, Hashable {
         case updatedAt = "updated_at"
     }
 
-    var ref: GitHubSourceRef? {
-        GitHubSourceRef(owner: owner.login, repo: name)
-    }
-
+    var ref: GitHubSourceRef? { GitHubSourceRef(owner: owner.login, repo: name) }
     var record: RepoRecord {
         RepoRecord(fullName: fullName, name: name, owner: owner.login,
                    avatarURL: owner.avatarURL, description: description,
@@ -55,23 +52,31 @@ struct RepoRecord: Codable, Identifiable, Hashable {
     var ref: GitHubSourceRef? { GitHubSourceRef(owner: owner, repo: name) }
 }
 
-enum RepoSearchMode: String, CaseIterable, Identifiable {
-    case ipa, repo, author
+enum RepoSort: String, CaseIterable, Identifiable {
+    case best, stars, updated
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .ipa: return L10n.t("应用名", "App name")
-        case .repo: return L10n.t("仓库名", "Repo name")
-        case .author: return L10n.t("作者", "Author")
+        case .best: return L10n.t("最佳匹配", "Best match")
+        case .stars: return "Star"
+        case .updated: return L10n.t("最近更新", "Recently updated")
         }
     }
 
     var icon: String {
         switch self {
-        case .ipa: return "app"
-        case .repo: return "shippingbox"
-        case .author: return "person"
+        case .best: return "sparkles"
+        case .stars: return "star"
+        case .updated: return "clock"
+        }
+    }
+
+    var queryValue: String? {
+        switch self {
+        case .best: return nil
+        case .stars: return "stars"
+        case .updated: return "updated"
         }
     }
 }
@@ -121,30 +126,26 @@ enum RepoSearchError: LocalizedError {
 }
 
 enum GitHubRepoSearchClient {
-    static func search(term: String, mode: RepoSearchMode, tag: RepoTag?, page: Int) async throws -> [GitHubRepoSummary] {
+    static func search(term: String, tag: RepoTag?, sort: RepoSort, page: Int) async throws -> [GitHubRepoSummary] {
         let trimmed = term.trimmingCharacters(in: .whitespacesAndNewlines)
-        var query: String
-        switch mode {
-        case .repo:
-            query = trimmed.isEmpty ? "" : "\(trimmed) in:name"
-        case .author:
-            query = trimmed.isEmpty ? "" : "user:\(trimmed)"
-        case .ipa:
-            query = trimmed.isEmpty ? "" : "\(trimmed) in:name,description"
-        }
+        var query = trimmed
         if let tag {
             query = query.isEmpty ? "topic:\(tag.topic)" : query + " topic:\(tag.topic)"
         }
         guard !query.isEmpty else { return [] }
 
         var comps = URLComponents(string: "https://api.github.com/search/repositories")!
-        comps.queryItems = [
+        var items: [URLQueryItem] = [
             URLQueryItem(name: "q", value: query),
             URLQueryItem(name: "per_page", value: "10"),
-            URLQueryItem(name: "page", value: "\(page)"),
-            URLQueryItem(name: "sort", value: "stars"),
-            URLQueryItem(name: "order", value: "desc")
+            URLQueryItem(name: "page", value: "\(page)")
         ]
+        if let sortValue = sort.queryValue {
+            items.append(URLQueryItem(name: "sort", value: sortValue))
+            items.append(URLQueryItem(name: "order", value: "desc"))
+        }
+        comps.queryItems = items
+
         var request = URLRequest(url: comps.url!)
         request.timeoutInterval = 20
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
@@ -275,16 +276,16 @@ final class RepoDownloadTracker {
     }
 }
 
-// MARK: - Browser
+// MARK: - Browser model
 
 @MainActor
 final class GitHubRepoBrowserModel: ObservableObject {
     enum ListMode { case search, followed, mine }
 
     @Published var query = ""
-    @Published var mode: RepoSearchMode = .ipa
     @Published var tag: RepoTag? = nil
     @Published var onlyIPA = false
+    @Published var sort: RepoSort = .best
     @Published var results: [GitHubRepoSummary] = []
     @Published var loading = false
     @Published var errorText: String? = nil
@@ -292,22 +293,24 @@ final class GitHubRepoBrowserModel: ObservableObject {
     @Published var page = 1
     @Published var hasMore = false
 
-    var showsEmptyHint: Bool { listMode == .search && results.isEmpty && !loading && errorText == nil }
+    var showsEmptyHint: Bool {
+        listMode == .search && results.isEmpty && !loading && errorText == nil
+    }
 
     func search(reset: Bool) async {
         guard listMode == .search else { return }
-        if reset { page = 1; results = [] }
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !term.isEmpty || tag != nil else {
             results = []
             hasMore = false
             return
         }
+        if reset { page = 1 }
         loading = true
         errorText = nil
         defer { loading = false }
         do {
-            var list = try await GitHubRepoSearchClient.search(term: term, mode: mode, tag: tag, page: page)
+            var list = try await GitHubRepoSearchClient.search(term: term, tag: tag, sort: sort, page: page)
             if onlyIPA {
                 list = await GitHubRepoSearchClient.withIPAOnly(list)
             }
@@ -316,7 +319,7 @@ final class GitHubRepoBrowserModel: ObservableObject {
             } else {
                 results.append(contentsOf: list.filter { repo in !results.contains { $0.id == repo.id } })
             }
-            hasMore = results.count < 20 && !list.isEmpty
+            hasMore = !list.isEmpty
         } catch {
             errorText = error.localizedDescription
             if page == 1 { results = [] }
@@ -329,14 +332,20 @@ final class GitHubRepoBrowserModel: ObservableObject {
         page += 1
         await search(reset: false)
     }
+
+    func startSearch() async {
+        listMode = .search
+        await search(reset: true)
+    }
 }
+
+// MARK: - Browser view
 
 struct GitHubRepoView: View {
     @EnvironmentObject var downloadManager: DownloadManager
     @StateObject private var model = GitHubRepoBrowserModel()
     @ObservedObject private var library = RepoLibraryStore.shared
     @State private var detail: GitHubRepoSummary? = nil
-    @State private var detailRecord: RepoRecord? = nil
 
     var body: some View {
         NavigationStack {
@@ -347,8 +356,8 @@ struct GitHubRepoView: View {
                     .padding(.horizontal)
                     .padding(.top, 4)
 
-                searchBar
-                filterRow
+                searchCard
+                listButtons
 
                 Group {
                     switch model.listMode {
@@ -364,6 +373,24 @@ struct GitHubRepoView: View {
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.visible, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Menu {
+                        ForEach(RepoSort.allCases) { sort in
+                            Button {
+                                model.sort = sort
+                                if model.listMode == .search {
+                                    Task { await model.search(reset: true) }
+                                }
+                            } label: {
+                                Label(sort.title, systemImage: model.sort == sort ? "checkmark" : sort.icon)
+                            }
+                        }
+                    } label: {
+                        Text(L10n.t("排序", "Sort"))
+                    }
+                }
+            }
             .sheet(item: $detail) { repo in
                 RepoDetailView(repo: repo, onlyIPA: model.onlyIPA)
                     .environmentObject(downloadManager)
@@ -371,99 +398,83 @@ struct GitHubRepoView: View {
         }
     }
 
-    private var searchBar: some View {
-        HStack(spacing: 8) {
-            Menu {
-                ForEach(RepoSearchMode.allCases) { mode in
-                    Button {
-                        model.mode = mode
-                    } label: {
-                        Label(mode.title, systemImage: mode.icon)
-                    }
-                }
-            } label: {
-                Image(systemName: "line.3.horizontal.decrease.circle")
-                    .font(.body)
-                    .foregroundColor(.accentColor)
-            }
-
-            TextField(L10n.t("搜索应用 / 仓库 / 作者", "Search app, repo or author"), text: $model.query)
+    private var searchCard: some View {
+        HStack(alignment: .top, spacing: 10) {
+            TextField(L10n.t("搜索应用名 / 仓库名 / 作者", "Search app, repo or author"), text: $model.query)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .submitLabel(.search)
-                .onSubmit { Task { await model.search(reset: true) } }
+                .padding(.vertical, 10)
+                .onSubmit { Task { await model.startSearch() } }
 
-            if !model.query.isEmpty {
-                Button {
-                    model.query = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundColor(.secondary)
-                }
-                .buttonStyle(.plain)
-            }
-
-            Menu {
-                Button {
-                    model.tag = nil
-                } label: {
-                    Label(L10n.t("全部", "All"), systemImage: "tag.slash")
-                }
-                ForEach(RepoTag.allCases) { tag in
+            VStack(spacing: 8) {
+                Menu {
                     Button {
-                        model.tag = tag
+                        model.tag = nil
+                        if model.listMode == .search, !model.query.isEmpty {
+                            Task { await model.search(reset: true) }
+                        }
                     } label: {
-                        Label(tag.title, systemImage: "tag")
+                        Label(L10n.t("全部标签", "All tags"), systemImage: "tag.slash")
                     }
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "tag")
-                    if let tag = model.tag {
-                        Text(tag.title).font(.caption)
+                    ForEach(RepoTag.allCases) { tag in
+                        Button {
+                            model.tag = tag
+                            Task { await model.startSearch() }
+                        } label: {
+                            Label(tag.title, systemImage: "tag")
+                        }
                     }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "tag")
+                        Text(model.tag?.title ?? L10n.t("标签", "Tag")).font(.caption)
+                        Image(systemName: "chevron.down").font(.caption2)
+                    }
+                    .foregroundColor(.accentColor)
                 }
-                .foregroundColor(.accentColor)
+
+                Toggle(L10n.t("仅 ipa", "Only .ipa"), isOn: $model.onlyIPA)
+                    .toggleStyle(.button)
+                    .font(.caption2)
+                    .onChange(of: model.onlyIPA) { _ in
+                        if model.listMode == .search, !model.query.isEmpty || model.tag != nil {
+                            Task { await model.search(reset: true) }
+                        }
+                    }
             }
+            .fixedSize()
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 11)
+        .padding(.vertical, 10)
         .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(Color(uiColor: .secondarySystemBackground))
         )
         .padding(.horizontal)
     }
 
-    private var filterRow: some View {
+    private var listButtons: some View {
         HStack(spacing: 10) {
-            Toggle(L10n.t("仅 ipa", "Only .ipa"), isOn: $model.onlyIPA)
-                .toggleStyle(.button)
-                .font(.caption)
-                .onChange(of: model.onlyIPA) { _ in
-                    if model.listMode == .search, !model.results.isEmpty {
-                        Task { await model.search(reset: true) }
-                    }
-                }
-
-            Spacer()
-
             Button {
                 model.listMode = .followed
                 model.results = []
             } label: {
-                Text(L10n.t("我的关注", "Followed"))
+                Label(L10n.t("我的关注", "Followed"), systemImage: "star")
+                    .font(.caption)
             }
             .buttonStyle(.bordered)
-            .font(.caption)
+
+            Spacer()
 
             Button {
                 model.listMode = .mine
                 model.results = []
             } label: {
-                Text(L10n.t("我的仓库", "My repos"))
+                Label(L10n.t("我的仓库", "My repos"), systemImage: "tray.full")
+                    .font(.caption)
             }
             .buttonStyle(.bordered)
-            .font(.caption)
         }
         .padding(.horizontal)
     }
@@ -573,8 +584,7 @@ struct GitHubRepoView: View {
     private func repoRow(_ record: RepoRecord) -> some View {
         HStack(spacing: 12) {
             CachedImage(urlString: record.avatarURL) {
-                Image(systemName: "shippingbox")
-                    .foregroundColor(.secondary)
+                Image(systemName: "shippingbox").foregroundColor(.secondary)
             }
             .frame(width: 44, height: 44)
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -600,18 +610,16 @@ struct GitHubRepoView: View {
     }
 
     private func makeSummary(from record: RepoRecord) -> GitHubRepoSummary? {
-        guard let data = try? JSONEncoder().encode(record),
-              let decoded = try? JSONDecoder().decode(RepoRecord.self, from: data) else { return nil }
         var stable = 5381
         for byte in record.fullName.utf8 { stable = (stable &* 33) &+ Int(byte) }
         return GitHubRepoSummary(id: abs(stable & 0x7fffffff),
-                                 name: decoded.name,
-                                 fullName: decoded.fullName,
-                                 owner: .init(login: decoded.owner, avatarURL: decoded.avatarURL),
-                                 description: decoded.description,
-                                 stars: decoded.stars,
+                                 name: record.name,
+                                 fullName: record.fullName,
+                                 owner: .init(login: record.owner, avatarURL: record.avatarURL),
+                                 description: record.description,
+                                 stars: record.stars,
                                  updatedAt: nil,
-                                 topics: decoded.topics)
+                                 topics: record.topics)
     }
 }
 
@@ -627,14 +635,19 @@ struct RepoDetailView: View {
     @State private var releases: [GitHubRelease] = []
     @State private var loading = true
     @State private var errorText: String? = nil
+    @State private var showAllReleases = false
 
     private var record: RepoRecord { repo.record }
+    private var shownReleases: [GitHubRelease] {
+        showAllReleases ? releases : Array(releases.prefix(2))
+    }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     header
+                    introCard
                     if loading {
                         ProgressView().frame(maxWidth: .infinity).padding(.top, 20)
                     } else if let errorText {
@@ -643,8 +656,20 @@ struct RepoDetailView: View {
                         Text(L10n.t("这个仓库没有 Release", "This repository has no releases"))
                             .font(.footnote).foregroundColor(.secondary).padding(.horizontal)
                     } else {
-                        ForEach(releases) { release in
+                        Text(L10n.t("版本历史", "Releases"))
+                            .font(.headline)
+                            .padding(.horizontal)
+                        ForEach(shownReleases) { release in
                             releaseCard(release)
+                        }
+                        if releases.count > 2 {
+                            Button(showAllReleases
+                                   ? L10n.t("收起", "Show less")
+                                   : L10n.t("查看全部 \(releases.count) 个版本", "Show all \(releases.count) releases")) {
+                                withAnimation { showAllReleases.toggle() }
+                            }
+                            .font(.footnote)
+                            .padding(.horizontal)
                         }
                     }
                 }
@@ -689,16 +714,38 @@ struct RepoDetailView: View {
                 Text(repo.fullName).font(.caption).foregroundColor(.secondary)
                 HStack(spacing: 10) {
                     Label("\(repo.stars)", systemImage: "star").font(.caption)
-                    if let topics = repo.topics, !topics.isEmpty {
-                        Text(topics.prefix(3).joined(separator: " · "))
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                            .lineLimit(1)
-                    }
+                    Text(L10n.t("仓库作者", "Owner") + ": " + repo.owner.login)
+                        .font(.caption2).foregroundColor(.secondary)
                 }
             }
             Spacer(minLength: 0)
         }
+        .padding(.horizontal)
+    }
+
+    private var introCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(L10n.t("介绍", "About")).font(.headline)
+            Text(repo.description?.isEmpty == false ? repo.description! : L10n.t("这个仓库没有填写介绍，可以打开 GitHub 页面查看。",
+                                                                              "This repository has no description. Open GitHub to read more."))
+                .font(.footnote)
+                .foregroundColor(.secondary)
+            if let topics = repo.topics, !topics.isEmpty {
+                Text(topics.prefix(6).map { "#" + $0 }.joined(separator: "  "))
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+            if let url = URL(string: "https://github.com/\(repo.fullName)") {
+                Link(destination: url) {
+                    Label(L10n.t("在 GitHub 打开", "Open on GitHub"), systemImage: "arrow.up.right.square")
+                        .font(.footnote)
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .fill(Color(uiColor: .tertiarySystemBackground)))
         .padding(.horizontal)
     }
 

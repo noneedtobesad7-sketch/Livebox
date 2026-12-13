@@ -96,49 +96,29 @@ struct BrowserSheet: View {
     let bookmark: URLBookmark
     @EnvironmentObject var downloadManager: DownloadManager
     @Environment(\.dismiss) private var dismiss
-    @State private var downloadingName: String?
 
-    init(bookmark: URLBookmark) {
-        self.bookmark = bookmark
-    }
+    @State private var pendingURL: URL?
+    @State private var finishedText: String?
+    @State private var sawProgress = false
+    @State private var hideTask: Task<Void, Never>?
 
     var body: some View {
         NavigationStack {
             Group {
                 if let url = normalizedURL {
-                    WebBrowserView(url: url,
-                                   downloadsFolder: downloadManager.currentDownloadFolder,
-                                   onDownloadStarted: { name in
-                                       downloadingName = name
-                                   }) { file in
-                        downloadingName = nil
-                        downloadManager.refreshFileList()
-                        let attrs = try? FileManager.default.attributesOfItem(atPath: file.path)
-                        let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
-                        downloadManager.recordDownload(url: file, fileName: file.lastPathComponent, state: .finished, bytes: size)
-                        NotificationManager.shared.show(
-                            title: L10n.t("已下载", "Downloaded"),
-                            message: L10n.t("\(file.lastPathComponent) 已保存到下载目录。", "\(file.lastPathComponent) saved to the downloads folder."),
-                            type: .success)
-                    }
+                    WebBrowserView(url: url, onDownload: startDownload)
                 } else {
                     Text(L10n.t("链接无效", "Invalid URL"))
                         .foregroundColor(.secondary)
                 }
             }
-            .overlay(alignment: .bottom) {
-                if let name = downloadingName {
-                    HStack(spacing: 10) {
-                        ProgressView()
-                        Text(L10n.t("正在下载 \(name)…", "Downloading \(name)…"))
-                            .font(.footnote)
-                            .lineLimit(1)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .padding(.bottom, 24)
-                    .allowsHitTesting(false)
+            .overlay(alignment: .bottom) { banner }
+            .onReceive(downloadManager.$downloadStates) { states in
+                guard let url = pendingURL else { return }
+                if states[url] != nil {
+                    sawProgress = true
+                } else if sawProgress {
+                    finishBanner(url)
                 }
             }
             .navigationTitle(bookmark.title)
@@ -151,23 +131,70 @@ struct BrowserSheet: View {
         }
     }
 
+    @ViewBuilder
+    private var banner: some View {
+        if let url = pendingURL, case .downloading(let progress, _, _) = downloadManager.getStatus(for: url) {
+            capsule(L10n.t("正在下载… \(Int(progress * 100))%", "Downloading… \(Int(progress * 100))%"), spinner: true)
+        } else if let text = finishedText {
+            capsule(text, spinner: false)
+        }
+    }
+
+    private func capsule(_ text: String, spinner: Bool) -> some View {
+        HStack(spacing: 10) {
+            if spinner { ProgressView() } else { Image(systemName: "checkmark.circle.fill").foregroundColor(.green) }
+            Text(text).font(.footnote).lineLimit(1)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(.ultraThinMaterial, in: Capsule())
+        .padding(.bottom, 24)
+        .allowsHitTesting(false)
+    }
+
     private var normalizedURL: URL? {
         let s = bookmark.urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         let full = s.lowercased().hasPrefix("http") ? s : "https://" + s
         return URL(string: full)
     }
+
+    /// Downloads run in Livebox's own URLSession, so closing the browser does not cancel them.
+    /// Cookies are copied from the web view first: many download endpoints require them.
+    private func startDownload(_ url: URL) {
+        pendingURL = url
+        finishedText = nil
+        sawProgress = false
+        WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
+            let host = url.host ?? ""
+            let matching = cookies.filter { cookie in
+                let domain = cookie.domain.hasPrefix(".") ? String(cookie.domain.dropFirst()) : cookie.domain
+                return host == domain || host.hasSuffix("." + domain)
+            }
+            DispatchQueue.main.async {
+                downloadManager.startDownload(url: url, cookies: matching)
+            }
+        }
+    }
+
+    private func finishBanner(_ url: URL) {
+        let failed = downloadManager.downloadHistory.first { $0.url == url.absoluteString }?.state == .failed
+        finishedText = failed ? L10n.t("下载失败", "Download failed") : L10n.t("下载完成", "Download complete")
+        pendingURL = nil
+        sawProgress = false
+        hideTask?.cancel()
+        hideTask = Task {
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            if !Task.isCancelled { finishedText = nil }
+        }
+    }
 }
 
 struct WebBrowserView: UIViewRepresentable {
     let url: URL
-    let downloadsFolder: URL
-    let onDownloadStarted: (String) -> Void
-    let onDownloadFinished: (URL) -> Void
+    let onDownload: (URL) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(downloadsFolder: downloadsFolder,
-                    onDownloadStarted: onDownloadStarted,
-                    onDownloadFinished: onDownloadFinished)
+        Coordinator(onDownload: onDownload)
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -183,17 +210,10 @@ struct WebBrowserView: UIViewRepresentable {
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKDownloadDelegate {
-        let downloadsFolder: URL
-        let onDownloadStarted: (String) -> Void
-        let onDownloadFinished: (URL) -> Void
-        private var destination: URL?
+        let onDownload: (URL) -> Void
 
-        init(downloadsFolder: URL,
-             onDownloadStarted: @escaping (String) -> Void,
-             onDownloadFinished: @escaping (URL) -> Void) {
-            self.downloadsFolder = downloadsFolder
-            self.onDownloadStarted = onDownloadStarted
-            self.onDownloadFinished = onDownloadFinished
+        init(onDownload: @escaping (URL) -> Void) {
+            self.onDownload = onDownload
         }
 
         func webView(_ webView: WKWebView,
@@ -209,41 +229,17 @@ struct WebBrowserView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
-            download.delegate = self
+            handOff(download, fallback: webView.url)
         }
 
         func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
-            download.delegate = self
+            handOff(download, fallback: webView.url)
         }
 
-        func download(_ download: WKDownload,
-                      decideDestinationUsing response: URLResponse,
-                      suggestedFilename: String,
-                      completionHandler: @escaping (URL?) -> Void) {
-            let fm = FileManager.default
-            try? fm.createDirectory(at: downloadsFolder, withIntermediateDirectories: true)
-            var name = suggestedFilename.isEmpty ? "download.ipa" : suggestedFilename
-            name = name.replacingOccurrences(of: "/", with: "_")
-            var dest = downloadsFolder.appendingPathComponent(name)
-            if fm.fileExists(atPath: dest.path) {
-                let base = (name as NSString).deletingPathExtension
-                let ext = (name as NSString).pathExtension
-                let suffix = ext.isEmpty ? "" : ".\(ext)"
-                dest = downloadsFolder.appendingPathComponent("\(base)-\(Int(Date().timeIntervalSince1970))\(suffix)")
-            }
-            destination = dest
-            onDownloadStarted(name)
-            completionHandler(dest)
-        }
-
-        func downloadDidFinish(_ download: WKDownload) {
-            guard let dest = destination else { return }
-            Logger.shared.log("Browser: saved \(dest.lastPathComponent)")
-            onDownloadFinished(dest)
-        }
-
-        func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
-            Logger.shared.error("Browser download failed: \(error.localizedDescription)")
+        private func handOff(_ download: WKDownload, fallback: URL?) {
+            let target = download.originalRequest?.url ?? fallback
+            download.cancel()
+            if let target { onDownload(target) }
         }
     }
 }
