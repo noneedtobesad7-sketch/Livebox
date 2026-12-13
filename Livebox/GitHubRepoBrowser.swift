@@ -482,8 +482,13 @@ struct GitHubRepoView: View {
             } label: {
                 Label(L10n.t("我的关注", "Followed"), systemImage: "star")
                     .font(.subheadline)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Capsule().fill(model.listMode == .followed
+                                               ? Color.accentColor.opacity(0.22)
+                                               : Color(uiColor: .tertiarySystemBackground)))
             }
-            .buttonStyle(model.listMode == .followed ? .borderedProminent : .bordered)
+            .buttonStyle(.plain)
 
             Spacer()
 
@@ -498,8 +503,13 @@ struct GitHubRepoView: View {
             } label: {
                 Label(L10n.t("我的仓库", "My repos"), systemImage: "tray.full")
                     .font(.subheadline)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Capsule().fill(model.listMode == .mine
+                                               ? Color.accentColor.opacity(0.22)
+                                               : Color(uiColor: .tertiarySystemBackground)))
             }
-            .buttonStyle(model.listMode == .mine ? .borderedProminent : .bordered)
+            .buttonStyle(.plain)
         }
         .padding(.horizontal)
     }
