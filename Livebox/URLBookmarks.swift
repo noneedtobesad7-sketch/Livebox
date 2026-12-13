@@ -209,7 +209,7 @@ struct WebBrowserView: UIViewRepresentable {
 
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 
-    final class Coordinator: NSObject, WKNavigationDelegate, WKDownloadDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate {
         let onDownload: (URL) -> Void
 
         init(onDownload: @escaping (URL) -> Void) {
