@@ -5,7 +5,7 @@ struct ContentView: View {
     @StateObject private var viewModel = AppStoreViewModel()
     @StateObject private var downloadManager = DownloadManager()
     @Environment(\.scenePhase) private var scenePhase
-    @State private var selectedTab: Int = 0
+    @State private var selectedTab: Int = 4
     @State private var showSetupAlert = false
     @State private var showSetupPicker = false
     @State private var showFilePickerHelp = false

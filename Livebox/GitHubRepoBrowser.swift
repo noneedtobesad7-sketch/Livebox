@@ -276,6 +276,83 @@ final class RepoDownloadTracker {
     }
 }
 
+
+// MARK: - Repo icons
+
+/// GitHub does not expose an app icon; the only image in the API is the owner avatar.
+/// Most app repos put their logo in the README, so use the first README image when there is
+/// a token (one request per repo), and fall back to the owner avatar otherwise.
+@MainActor
+final class RepoIconResolver: ObservableObject {
+    static let shared = RepoIconResolver()
+
+    @Published private(set) var icons: [String: String] = [:]
+    private var inFlight: Set<String> = []
+    private let defaultsKey = "kRepoIconURLs"
+
+    private init() {
+        if let data = UserDefaults.standard.data(forKey: defaultsKey),
+           let map = try? JSONDecoder().decode([String: String].self, from: data) {
+            icons = map
+        }
+    }
+
+    func icon(for record: RepoRecord) -> String? {
+        icons[record.fullName] ?? record.avatarURL
+    }
+
+    func prefetch(_ repos: [GitHubRepoSummary]) {
+        guard let token = UserDefaults.standard.string(forKey: "kGitHubToken"), !token.isEmpty else { return }
+        for repo in repos where icons[repo.fullName] == nil && !inFlight.contains(repo.fullName) {
+            inFlight.insert(repo.fullName)
+            Task { await fetchIcon(repo) }
+        }
+    }
+
+    private func fetchIcon(_ repo: GitHubRepoSummary) async {
+        defer { inFlight.remove(repo.fullName) }
+        guard let ref = repo.ref,
+              let url = URL(string: "https://api.github.com/repos/\(ref.slug)/readme") else { return }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 15
+        request.setValue("application/vnd.github.raw+json", forHTTPHeaderField: "Accept")
+        if let token = UserDefaults.standard.string(forKey: "kGitHubToken"), !token.isEmpty {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        guard let (data, _) = try? await URLSession.shared.data(for: request),
+              let text = String(data: data, encoding: .utf8),
+              let raw = Self.firstImage(in: text) else { return }
+        icons[repo.fullName] = Self.resolve(raw, ref: ref)
+        save()
+    }
+
+    private func save() {
+        guard let data = try? JSONEncoder().encode(icons) else { return }
+        UserDefaults.standard.set(data, forKey: defaultsKey)
+    }
+
+    static func firstImage(in text: String) -> String? {
+        let patterns = ["!\\[[^\\]]*\\]\\(([^)\\s]+)", "<img[^>]+src=\"([^\"]+)\""]
+        for pattern in patterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
+            let range = NSRange(text.startIndex..., in: text)
+            if let match = regex.firstMatch(in: text, options: [], range: range),
+               match.numberOfRanges > 1, let r = Range(match.range(at: 1), in: text) {
+                return String(text[r])
+            }
+        }
+        return nil
+    }
+
+    static func resolve(_ raw: String, ref: GitHubSourceRef) -> String {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.lowercased().hasPrefix("http") { return s }
+        if s.hasPrefix("//") { return "https:" + s }
+        if s.hasPrefix("/") { return "https://github.com" + s }
+        return "https://raw.githubusercontent.com/\(ref.slug)/HEAD/\(s)"
+    }
+}
+
 // MARK: - Browser model
 
 @MainActor
@@ -345,6 +422,7 @@ struct GitHubRepoView: View {
     @EnvironmentObject var downloadManager: DownloadManager
     @StateObject private var model = GitHubRepoBrowserModel()
     @ObservedObject private var library = RepoLibraryStore.shared
+    @ObservedObject private var repoIcons = RepoIconResolver.shared
     @State private var detail: GitHubRepoSummary? = nil
 
     var body: some View {
@@ -383,17 +461,16 @@ struct GitHubRepoView: View {
                                     Task { await model.search(reset: true) }
                                 }
                             } label: {
-                                if model.sort == sort {
-                                    Label(sort.title, systemImage: "checkmark")
-                                } else {
-                                    Text(sort.title)
-                                }
+                                Text((model.sort == sort ? "✓  " : "    ") + sort.title)
                             }
                         }
                     } label: {
                         Text(L10n.t("排序", "Sort"))
                     }
                 }
+            }
+            .onChange(of: model.results) { results in
+                RepoIconResolver.shared.prefetch(results)
             }
             .sheet(item: $detail) { repo in
                 RepoDetailView(repo: repo, onlyIPA: model.onlyIPA)
@@ -618,7 +695,7 @@ struct GitHubRepoView: View {
 
     private func repoRow(_ record: RepoRecord) -> some View {
         HStack(spacing: 12) {
-            CachedImage(urlString: record.avatarURL) {
+            CachedImage(urlString: repoIcons.icon(for: record)) {
                 Image(systemName: "shippingbox").foregroundColor(.secondary)
             }
             .frame(width: 44, height: 44)
@@ -628,6 +705,12 @@ struct GitHubRepoView: View {
                 Text(record.name).font(.headline).lineLimit(1)
                 if let description = record.description, !description.isEmpty {
                     Text(description).font(.caption).foregroundColor(.secondary).lineLimit(2)
+                }
+                if let topics = record.topics, !topics.isEmpty {
+                    Text(topics.prefix(2).map { "#" + $0 }.joined(separator: "  "))
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
                 }
             }
             Spacer(minLength: 8)
@@ -745,14 +828,11 @@ struct RepoDetailView: View {
 
     private var header: some View {
         HStack(spacing: 14) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(Color.accentColor.opacity(0.18))
-                Text(String(repo.name.prefix(1)).uppercased())
-                    .font(.title2.bold())
-                    .foregroundColor(.accentColor)
+            CachedImage(urlString: RepoIconResolver.shared.icon(for: record)) {
+                Image(systemName: "shippingbox").foregroundColor(.secondary)
             }
             .frame(width: 64, height: 64)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(repo.name).font(.title3.bold())
@@ -814,29 +894,35 @@ struct RepoDetailView: View {
                 Text(L10n.t("这个 Release 没有 ipa 资产", "No .ipa asset in this release"))
                     .font(.caption).foregroundColor(.secondary)
             }
-            ForEach(assets, id: \.browserDownloadURL) { asset in
-                HStack {
-                    Image(systemName: asset.name.lowercased().hasSuffix(".ipa") ? "archivebox.fill" : "doc")
-                        .foregroundColor(.blue)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(asset.name).font(.caption).lineLimit(1)
-                        if let size = asset.size {
-                            Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
-                                .font(.caption2).foregroundColor(.secondary)
+            ScrollView(.vertical, showsIndicators: assets.count > 3) {
+                VStack(spacing: 0) {
+                    ForEach(assets, id: \.browserDownloadURL) { asset in
+                        HStack {
+                            Image(systemName: asset.name.lowercased().hasSuffix(".ipa") ? "archivebox.fill" : "doc")
+                                .foregroundColor(.blue)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(asset.name).font(.caption).lineLimit(1)
+                                if let size = asset.size {
+                                    Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
+                                        .font(.caption2).foregroundColor(.secondary)
+                                }
+                            }
+                            Spacer()
+                            Button(L10n.t("下载", "Download")) {
+                                if let url = URL(string: asset.browserDownloadURL) {
+                                    RepoDownloadTracker.shared.register(remoteURL: asset.browserDownloadURL, repo: record)
+                                    downloadManager.startDownload(url: url)
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
                         }
+                        .frame(height: 44)
                     }
-                    Spacer()
-                    Button(L10n.t("下载", "Download")) {
-                        if let url = URL(string: asset.browserDownloadURL) {
-                            RepoDownloadTracker.shared.register(remoteURL: asset.browserDownloadURL, repo: record)
-                            downloadManager.startDownload(url: url)
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
                 }
-                .padding(.vertical, 2)
             }
+            .frame(height: min(CGFloat(assets.count), 3) * 44)
+            .scrollDisabled(assets.count <= 3)
         }
         .padding(12)
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -851,8 +937,10 @@ struct RepoDetailView: View {
                     CachedImage(urlString: url) {
                         Color.gray.opacity(0.15)
                     }
-                    .frame(width: 120, height: 200)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: 200, height: 300)
+                    .clipped()
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
             }
             .padding(.horizontal)
