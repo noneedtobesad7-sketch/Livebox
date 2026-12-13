@@ -383,7 +383,11 @@ struct GitHubRepoView: View {
                                     Task { await model.search(reset: true) }
                                 }
                             } label: {
-                                Label(sort.title, systemImage: model.sort == sort ? "checkmark" : sort.icon)
+                                if model.sort == sort {
+                                    Label(sort.title, systemImage: "checkmark")
+                                } else {
+                                    Text(sort.title)
+                                }
                             }
                         }
                     } label: {
@@ -404,7 +408,7 @@ struct GitHubRepoView: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .submitLabel(.search)
-                .padding(.vertical, 10)
+                .padding(.vertical, 14)
                 .onSubmit { Task { await model.startSearch() } }
 
             VStack(spacing: 8) {
@@ -415,33 +419,44 @@ struct GitHubRepoView: View {
                             Task { await model.search(reset: true) }
                         }
                     } label: {
-                        Label(L10n.t("全部标签", "All tags"), systemImage: "tag.slash")
+                        Text(L10n.t("全部标签", "All tags"))
                     }
                     ForEach(RepoTag.allCases) { tag in
                         Button {
                             model.tag = tag
                             Task { await model.startSearch() }
                         } label: {
-                            Label(tag.title, systemImage: "tag")
+                            Text(tag.title)
                         }
                     }
                 } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: "tag")
-                        Text(model.tag?.title ?? L10n.t("标签", "Tag")).font(.caption)
-                        Image(systemName: "chevron.down").font(.caption2)
+                        Text(model.tag?.title ?? L10n.t("标签", "Tag"))
+                            .font(.subheadline)
+                        Image(systemName: "chevron.down")
+                            .font(.caption2)
                     }
-                    .foregroundColor(.accentColor)
+                    .frame(width: 96, height: 34)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color(uiColor: .tertiarySystemBackground)))
                 }
 
-                Toggle(L10n.t("仅 ipa", "Only .ipa"), isOn: $model.onlyIPA)
-                    .toggleStyle(.button)
-                    .font(.caption2)
-                    .onChange(of: model.onlyIPA) { _ in
-                        if model.listMode == .search, !model.query.isEmpty || model.tag != nil {
-                            Task { await model.search(reset: true) }
-                        }
+                HStack(spacing: 6) {
+                    Text(L10n.t("仅 ipa", "Only .ipa")).font(.subheadline)
+                    Toggle("", isOn: $model.onlyIPA)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .scaleEffect(0.8)
+                        .frame(width: 42)
+                }
+                .frame(width: 96, height: 34)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color(uiColor: .tertiarySystemBackground)))
+                .onChange(of: model.onlyIPA) { _ in
+                    if model.listMode == .search, !model.query.isEmpty || model.tag != nil {
+                        Task { await model.search(reset: true) }
                     }
+                }
             }
             .fixedSize()
         }
@@ -457,24 +472,34 @@ struct GitHubRepoView: View {
     private var listButtons: some View {
         HStack(spacing: 10) {
             Button {
-                model.listMode = .followed
-                model.results = []
+                if model.listMode == .followed {
+                    model.listMode = .search
+                    model.results = []
+                } else {
+                    model.listMode = .followed
+                    model.results = []
+                }
             } label: {
                 Label(L10n.t("我的关注", "Followed"), systemImage: "star")
-                    .font(.caption)
+                    .font(.subheadline)
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(model.listMode == .followed ? .borderedProminent : .bordered)
 
             Spacer()
 
             Button {
-                model.listMode = .mine
-                model.results = []
+                if model.listMode == .mine {
+                    model.listMode = .search
+                    model.results = []
+                } else {
+                    model.listMode = .mine
+                    model.results = []
+                }
             } label: {
                 Label(L10n.t("我的仓库", "My repos"), systemImage: "tray.full")
-                    .font(.caption)
+                    .font(.subheadline)
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(model.listMode == .mine ? .borderedProminent : .bordered)
         }
         .padding(.horizontal)
     }
@@ -636,6 +661,7 @@ struct RepoDetailView: View {
     @State private var loading = true
     @State private var errorText: String? = nil
     @State private var showAllReleases = false
+    @State private var previewImages: [String] = []
 
     private var record: RepoRecord { repo.record }
     private var shownReleases: [GitHubRelease] {
@@ -648,6 +674,9 @@ struct RepoDetailView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     header
                     introCard
+                    if !previewImages.isEmpty {
+                        previewRow
+                    }
                     if loading {
                         ProgressView().frame(maxWidth: .infinity).padding(.top, 20)
                     } else if let errorText {
@@ -698,16 +727,22 @@ struct RepoDetailView: View {
                 }
             }
         }
-        .task { await loadReleases() }
+        .task {
+            await loadReleases()
+            await loadReadmeImages()
+        }
     }
 
     private var header: some View {
         HStack(spacing: 14) {
-            CachedImage(urlString: repo.owner.avatarURL) {
-                Image(systemName: "shippingbox").foregroundColor(.secondary)
+            ZStack {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color.accentColor.opacity(0.18))
+                Text(String(repo.name.prefix(1)).uppercased())
+                    .font(.title2.bold())
+                    .foregroundColor(.accentColor)
             }
             .frame(width: 64, height: 64)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(repo.name).font(.title3.bold())
@@ -797,6 +832,63 @@ struct RepoDetailView: View {
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
             .fill(Color(uiColor: .tertiarySystemBackground)))
         .padding(.horizontal)
+    }
+
+    private var previewRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(previewImages, id: \.self) { url in
+                    CachedImage(urlString: url) {
+                        Color.gray.opacity(0.15)
+                    }
+                    .frame(width: 120, height: 200)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+            }
+            .padding(.horizontal)
+        }
+    }
+
+    /// README is the only place a GitHub repo carries screenshots; pull up to three images.
+    private func loadReadmeImages() async {
+        guard let ref = repo.ref,
+              let url = URL(string: "https://api.github.com/repos/\(ref.slug)/readme") else { return }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 20
+        request.setValue("application/vnd.github.raw+json", forHTTPHeaderField: "Accept")
+        if let token = UserDefaults.standard.string(forKey: "kGitHubToken"), !token.isEmpty {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let text = String(data: data, encoding: .utf8) else { return }
+
+        var found: [String] = []
+        let patterns = ["!\\[[^\\]]*\\]\\(([^)\\s]+)", "<img[^>]+src=\"([^\"]+)\""]
+        for pattern in patterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
+            let range = NSRange(text.startIndex..., in: text)
+            for match in regex.matches(in: text, options: [], range: range) {
+                if match.numberOfRanges > 1, let r = Range(match.range(at: 1), in: text) {
+                    found.append(String(text[r]))
+                }
+            }
+        }
+        var unique: [String] = []
+        for raw in found {
+            guard let resolved = resolveImage(raw, ref: ref) else { continue }
+            if !unique.contains(resolved) { unique.append(resolved) }
+            if unique.count >= 3 { break }
+        }
+        previewImages = unique
+    }
+
+    private func resolveImage(_ raw: String, ref: GitHubSourceRef) -> String? {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.lowercased().hasPrefix("http") { return s }
+        if s.hasPrefix("//") { return "https:" + s }
+        if s.hasPrefix("/") { return "https://github.com" + s }
+        return "https://raw.githubusercontent.com/\(ref.slug)/HEAD/\(s)"
     }
 
     private func loadReleases() async {
