@@ -95,8 +95,6 @@ final class ReleaseDateCache: ObservableObject {
 /// download / install / bind control has room on the right.
 enum AppsFilter {
     case all
-    case source
-    case external
     case bound
     case unbound
 }
@@ -156,38 +154,20 @@ struct InstalledAppsView: View {
         return ids
     }
 
-    private var sourceApps: [LocalApp] {
-        let ids = fileSourceBundleIDs
-        return downloadManager.installedApps.filter { ids.contains($0.bundleID.lowercased()) }
-    }
-
-    /// Installed apps that have an external link bound (any state; ignored rows are hidden later).
-    private var externalApps: [LocalApp] {
-        downloadManager.installedApps.filter { ExternalLinkStore.shared.binding(for: $0.bundleID) != nil }
-    }
-
+    /// A GitHub binding wins over everything else: apps with a confirmed binding are "bound",
+    /// the rest are "unbound" (sources and external links no longer decide the category).
     private var boundApps: [LocalApp] {
-        let ids = fileSourceBundleIDs
-        return downloadManager.installedApps.filter {
-            !ids.contains($0.bundleID.lowercased())
-                && github.confirmedSlug(for: $0.bundleID) != nil
-        }
+        downloadManager.installedApps.filter { github.confirmedSlug(for: $0.bundleID) != nil }
     }
 
     private var unboundApps: [LocalApp] {
-        let ids = fileSourceBundleIDs
-        return downloadManager.installedApps.filter {
-            !ids.contains($0.bundleID.lowercased())
-                && github.confirmedSlug(for: $0.bundleID) == nil
-        }
+        downloadManager.installedApps.filter { github.confirmedSlug(for: $0.bundleID) == nil }
     }
 
     private var shownApps: [LocalApp] {
         let base: [LocalApp]
         switch filter {
         case .all: base = downloadManager.installedApps
-        case .source: base = sourceApps
-        case .external: base = externalApps
         case .bound: base = boundApps
         case .unbound: base = unboundApps
         }
@@ -411,16 +391,6 @@ struct InstalledAppsView: View {
                 Task { await scanSources() }
             }
             .disabled(isScanning)
-        } else if filter == .external {
-            Button(isScanning ? L10n.t("刷新中…", "Refreshing…") : L10n.t("刷新外链", "Refresh links")) {
-                Task { await refreshExternalLinks() }
-            }
-            .disabled(isScanning)
-        } else if filter == .source {
-            Button(isScanning ? L10n.t("刷新中…", "Refreshing…") : L10n.t("刷新源", "Refresh Sources")) {
-                Task { await checkSourceUpdates() }
-            }
-            .disabled(isScanning)
         } else {
             Button((L10n.t("检查更新", "Check Updates"))) {
                 Task { await checkUpdates() }
@@ -434,8 +404,6 @@ struct InstalledAppsView: View {
     private var segmentApps: [LocalApp] {
         switch filter {
         case .all: return downloadManager.installedApps
-        case .source: return sourceApps
-        case .external: return externalApps
         case .bound: return boundApps
         case .unbound: return unboundApps
         }
@@ -509,8 +477,6 @@ struct InstalledAppsView: View {
 
     private var segmented: some View {
         HStack(spacing: 8) {
-            segmentButton(.source)
-            segmentButton(.external)
             segmentButton(.bound)
             segmentButton(.unbound)
         }
@@ -522,8 +488,6 @@ struct InstalledAppsView: View {
         let active = filter == target
         let label: String
         switch target {
-        case .source: label = L10n.t("源文件", "Sources")
-        case .external: label = L10n.t("外链", "External")
         case .bound: label = L10n.t("已绑定", "Bound")
         case .unbound: label = L10n.t("未绑定", "Unbound")
         case .all: label = ""
@@ -637,25 +601,6 @@ struct InstalledAppsView: View {
                         onManualBind: { manualTarget = $0 }
                     )
                     .listRowBackground(Color.clear)
-                    .contextMenu {
-                        if filter == .external,
-                           let link = ExternalLinkStore.shared.binding(for: app.bundleID) {
-                            Button {
-                                ExternalLinkStore.shared.remove(bundleID: app.bundleID)
-                                Task {
-                                    await ExternalSourceFeed.sync(viewModel: viewModel,
-                                                                  installedApps: downloadManager.installedApps)
-                                }
-                            } label: {
-                                Label(L10n.t("解绑", "Unbind"), systemImage: "trash")
-                            }
-                            Button {
-                                if let url = URL(string: link.url) { UIApplication.shared.open(url) }
-                            } label: {
-                                Label(L10n.t("打开链接", "Open link"), systemImage: "safari")
-                            }
-                        }
-                    }
                 }
             }
             .listStyle(.plain)
@@ -667,9 +612,6 @@ struct InstalledAppsView: View {
         case .unbound:
             return L10n.t("未绑定的应用还没有更新源，点「检查来源」扫描。",
                           "No update source yet. Tap Check Sources to scan.")
-        case .external:
-            return L10n.t("还没有绑定外链。在「未绑定」里点「未知」→「手动绑定」添加直链。",
-                          "No external links yet. Add one from Unbound → Unknown → Manual binding.")
         default:
             return L10n.t("解压到应用目录的 App 会显示在这里。",
                           "Apps installed into the applications folder show up here.")
@@ -708,40 +650,6 @@ struct InstalledAppsView: View {
         }
     }
 
-    private var pendingSourceApps: [LocalApp] {
-        sourceApps.filter { updateURL(for: $0) != nil }
-    }
-
-    private var missingSourceApps: [LocalApp] {
-        pendingSourceApps.filter { app in
-            guard let url = updateURL(for: app) else { return false }
-            return downloadManager.getLocalFile(for: url) == nil
-                && downloadManager.downloadStates[url] == nil
-        }
-    }
-
-    private var sourceAction: BoundAction {
-        if pendingSourceApps.isEmpty { return .none }
-        return missingSourceApps.isEmpty ? .updateAll : .downloadAll
-    }
-
-    private var pendingExternalApps: [LocalApp] {
-        externalApps.filter { updateURL(for: $0) != nil }
-    }
-
-    private var missingExternalApps: [LocalApp] {
-        pendingExternalApps.filter { app in
-            guard let url = updateURL(for: app) else { return false }
-            return downloadManager.getLocalFile(for: url) == nil
-                && downloadManager.downloadStates[url] == nil
-        }
-    }
-
-    private var externalAction: BoundAction {
-        if pendingExternalApps.isEmpty { return .none }
-        return missingExternalApps.isEmpty ? .updateAll : .downloadAll
-    }
-
     /// Unbound apps that already have a GitHub candidate, i.e. rows whose button reads "Bind".
     private var unboundWithCandidate: [LocalApp] {
         unboundApps.filter { github.candidate(for: $0.bundleID) != nil }
@@ -751,8 +659,6 @@ struct InstalledAppsView: View {
     private var batchActionIsEmpty: Bool {
         switch filter {
         case .bound: return boundAction == .none
-        case .source: return sourceAction == .none
-        case .external: return externalAction == .none
         case .unbound: return unboundWithCandidate.isEmpty
         case .all: return false
         }
@@ -767,24 +673,6 @@ struct InstalledAppsView: View {
         switch filter {
         case .unbound:
             return L10n.t("全部绑定", "Bind All")
-        case .source:
-            switch sourceAction {
-            case .none:
-                return L10n.t("未发现更新", "No Updates")
-            case .downloadAll:
-                return L10n.t("全部更新", "Update All")
-            case .updateAll:
-                return L10n.t("全部安装", "Install All")
-            }
-        case .external:
-            switch externalAction {
-            case .none:
-                return L10n.t("未发现更新", "No Updates")
-            case .downloadAll:
-                return L10n.t("全部更新", "Update All")
-            case .updateAll:
-                return L10n.t("全部安装", "Install All")
-            }
         case .all:
             return ""
         case .bound:
@@ -806,18 +694,6 @@ struct InstalledAppsView: View {
             case .none: break
             case .downloadAll: downloadAll(boundApps)
             case .updateAll: startBatchUpdate(boundApps)
-            }
-        case .source:
-            switch sourceAction {
-            case .none: break
-            case .downloadAll: downloadAll(sourceApps)
-            case .updateAll: startBatchUpdate(sourceApps)
-            }
-        case .external:
-            switch externalAction {
-            case .none: break
-            case .downloadAll: downloadAll(externalApps)
-            case .updateAll: startBatchUpdate(externalApps)
             }
         case .unbound:
             // The scan lives in the toolbar; this button only opens the confirmed-candidate list.
@@ -853,7 +729,7 @@ struct InstalledAppsView: View {
         viewModel.checkForUpdates(installedApps: downloadManager.installedApps)
 
         didCheckUpdates = true
-        let withUpdates = pendingSourceApps.count
+        let withUpdates = downloadManager.installedApps.filter { updateURL(for: $0) != nil }.count
         if repoIDs.isEmpty {
             NotificationManager.shared.show(
                 title: L10n.t("刷新源", "Refresh Sources"),

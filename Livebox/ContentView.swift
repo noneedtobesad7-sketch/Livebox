@@ -355,8 +355,7 @@ struct StoreView: View {
 
     @ObservedObject var viewModel: AppStoreViewModel
     @EnvironmentObject var downloadManager: DownloadManager
-    @State private var showBindingsOnly = false
-    @State private var showExternalOnly = false
+    @State private var storeBindTarget: LocalApp?
 
     private func isFeed(_ repo: SavedRepo) -> Bool {
         repo.url?.lastPathComponent == "bound_feed.json"
@@ -395,14 +394,34 @@ struct StoreView: View {
     private var shownApps: [AppItem] {
         let feedName = BoundSourceFeed.displayName
         let externalName = ExternalSourceFeed.displayName
-        if showBindingsOnly {
-            return viewModel.filteredApps.filter { $0.sourceRepoName == feedName }
-        }
-        if showExternalOnly {
-            return viewModel.filteredApps.filter { $0.sourceRepoName == externalName }
-        }
         return viewModel.filteredApps.filter {
             $0.sourceRepoName != feedName && $0.sourceRepoName != externalName
+        }
+    }
+
+    private func sourceChip(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.subheadline.weight(selected ? .semibold : .regular))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(selected ? Color.accentColor.opacity(0.18)
+                                     : Color(uiColor: .secondarySystemBackground))
+                .foregroundColor(selected ? Color.accentColor : Color.primary)
+                .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func bindFromStore(_ app: AppItem) {
+        if let installed = downloadManager.installedApps.first(where: { $0.bundleID == app.bundleIdentifier }) {
+            storeBindTarget = installed
+        } else {
+            NotificationManager.shared.show(
+                title: L10n.t("先安装再绑定", "Install first"),
+                message: L10n.t("这个 App 还没安装，安装后再绑定更新源。",
+                                "Install the app before binding an update source."),
+                type: .info)
         }
     }
 
@@ -418,56 +437,25 @@ struct StoreView: View {
                 searchField
 
                 if !viewModel.savedRepos.isEmpty {
-                    HStack(spacing: 10) {
-                        Menu {
-                            Button(L10n.t("我的源文件", "My sources")) { viewModel.selectedRepoID = nil }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            sourceChip(L10n.t("全部", "All"), selected: viewModel.selectedRepoID == nil) {
+                                viewModel.selectedRepoID = nil
+                            }
                             ForEach(fileSourceRepos) { repo in
-                                Button(StoreView.repoName(repo.name)) { viewModel.selectedRepoID = repo.name }
+                                sourceChip(StoreView.repoName(repo.name),
+                                           selected: viewModel.selectedRepoID == repo.name) {
+                                    viewModel.selectedRepoID = repo.name
+                                }
                             }
-                        } label: {
-                            HStack(spacing: 3) {
-                                Text(selectedSourceName)
-                                    .lineLimit(1)
-                                Image(systemName: "chevron.up.chevron.down")
-                                    .font(.caption2)
-                            }
-                            .font(.body)
-                            .foregroundColor(.blue)
                         }
-                        .disabled(showBindingsOnly || showExternalOnly)
-
-                        Spacer(minLength: 4)
-
-                        Button {
-                            showExternalOnly.toggle()
-                            if showExternalOnly { showBindingsOnly = false }
-                        } label: {
-                            Text(L10n.t("外链", "External"))
-                                .font(.subheadline.weight(showExternalOnly ? .semibold : .regular))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .background(showExternalOnly
-                                            ? Color.accentColor.opacity(0.18)
-                                            : Color(uiColor: .secondarySystemBackground))
-                                .foregroundColor(showExternalOnly ? Color.accentColor : Color.primary)
-                                .clipShape(Capsule())
-                        }
-
-                        Button {
-                            showBindingsOnly.toggle()
-                            if showBindingsOnly { showExternalOnly = false }
-                        } label: {
-                            Text(L10n.t("我的绑定", "My bindings"))
-                                .font(.subheadline.weight(showBindingsOnly ? .semibold : .regular))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .background(showBindingsOnly
-                                            ? Color.accentColor.opacity(0.18)
-                                            : Color(uiColor: .secondarySystemBackground))
-                                .foregroundColor(showBindingsOnly ? Color.accentColor : Color.primary)
-                                .clipShape(Capsule())
-                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
                     }
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(Color.primary.opacity(0.10), lineWidth: 1)
+                    )
                     .padding(.horizontal)
                 }
                 listBody
@@ -496,6 +484,9 @@ struct StoreView: View {
                 await ExternalLinkChecker.refreshAll(installedApps: downloadManager.installedApps)
                 await ExternalSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps)
                 SourceRefresh.markFetched()
+            }
+            .sheet(item: $storeBindTarget) { app in
+                ManualSourceSheet(app: app, viewModel: viewModel)
             }
         }
     }
@@ -539,6 +530,14 @@ struct StoreView: View {
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
+                    .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                        Button {
+                            bindFromStore(app)
+                        } label: {
+                            Label(L10n.t("绑定", "Bind"), systemImage: "link")
+                        }
+                        .tint(.accentColor)
+                    }
                 }
             }
             .listStyle(.plain)
@@ -550,6 +549,7 @@ struct AppListRow: View {
     let app: AppItem
     @EnvironmentObject var downloadManager: DownloadManager
     @EnvironmentObject var viewModel: AppStoreViewModel
+    @ObservedObject var provenance = GitHubProvenanceStore.shared
     var updateAvailable: Bool {
         guard let installedVer = downloadManager.getInstalledVersion(bundleID: app.bundleIdentifier) else { return false }
         return app.version.compare(installedVer, options: .numeric) == .orderedDescending
@@ -560,6 +560,13 @@ struct AppListRow: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text(app.name).font(.headline).lineLimit(1)
+                    if provenance.confirmedSource(for: app.bundleIdentifier) != nil {
+                        Text(L10n.t("已绑定", "Bound")).font(.system(size: 9, weight: .bold))
+                            .padding(4)
+                            .background(Color.green.opacity(0.2))
+                            .foregroundColor(.green)
+                            .clipShape(Capsule())
+                    }
                     if updateAvailable {
                         Text("UPDATE").font(.system(size: 9, weight: .bold))
                             .padding(4)
@@ -839,6 +846,7 @@ struct DirectDownloadView: View {
     @ObservedObject private var bookmarkStore = URLBookmarkStore.shared
     @State private var showAddBookmark = false
     @State private var browsingBookmark: URLBookmark?
+    @State private var pendingBookmark: URLBookmark?
 
     private func stagedShareCopy(_ file: URL) -> URL {
         let fm = FileManager.default
@@ -1042,11 +1050,20 @@ struct DirectDownloadView: View {
                                         bookmarkRow(bookmark)
                                     }
                                     .buttonStyle(.plain)
-                                    .contextMenu {
-                                        Button(role: .destructive) {
+                                    .onLongPressGesture(minimumDuration: 0.45) {
+                                        pendingBookmark = bookmark
+                                    }
+                                    .confirmationDialog(bookmark.title,
+                                                        isPresented: Binding(
+                                                            get: { pendingBookmark?.id == bookmark.id },
+                                                            set: { if !$0 { pendingBookmark = nil } }),
+                                                        titleVisibility: .visible) {
+                                        Button(L10n.t("删除", "Delete"), role: .destructive) {
                                             bookmarkStore.remove(bookmark)
-                                        } label: {
-                                            Label(L10n.t("删除", "Delete"), systemImage: "trash")
+                                            pendingBookmark = nil
+                                        }
+                                        Button(L10n.t("取消", "Cancel"), role: .cancel) {
+                                            pendingBookmark = nil
                                         }
                                     }
                                 }
@@ -2388,12 +2405,16 @@ struct RepoManagementView: View {
     @ViewBuilder
     private func externalRow(_ link: ExternalLink) -> some View {
         HStack(spacing: 10) {
-            appIcon(link.bundleID)
+            CachedImage(urlString: "https://www.google.com/s2/favicons?sz=64&domain=\(URL(string: link.url)?.host ?? "")") {
+                Image(systemName: "globe").foregroundColor(.secondary)
+            }
+            .frame(width: 28, height: 28)
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
-                Text(installedName(link.bundleID) ?? link.appName)
+                Text(link.url)
                     .foregroundColor(link.state == .ignored ? .secondary : .primary)
                     .lineLimit(1)
-                Text(link.url)
+                Text(installedName(link.bundleID) ?? link.appName)
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .lineLimit(1)
@@ -3056,13 +3077,6 @@ struct ManualSourceSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    HStack(spacing: 8) {
-                        bindModeButton(.github, L10n.t("GitHub 链接", "GitHub link"))
-                        bindModeButton(.external, L10n.t("外部 IPA 直链", "External .ipa URL"))
-                    }
-                }
-
                 if bindMode == .github {
                     Section {
                         TextField("https://github.com/owner/repo", text: $link)
@@ -3174,20 +3188,13 @@ struct ManualSourceSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Bind") {
-                        switch bindMode {
-                        case .github:
-                            guard let ref = parsedRef else { return }
-                            Task {
-                                await center.bindManually(bundleID: app.bundleID, ref: ref)
-                                dismiss()
-                            }
-                        case .external:
-                            bindExternal()
+                        guard let ref = parsedRef else { return }
+                        Task {
+                            await center.bindManually(bundleID: app.bundleID, ref: ref)
+                            dismiss()
                         }
                     }
-                    .disabled(bindMode == .github
-                              ? parsedRef == nil
-                              : (externalURLCandidate == nil || externalChecking))
+                    .disabled(parsedRef == nil)
                 }
             }
             .onChange(of: link) { _ in

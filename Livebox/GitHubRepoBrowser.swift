@@ -191,6 +191,7 @@ final class RepoLibraryStore: ObservableObject {
 
     @Published private(set) var followed: [RepoRecord] = []
     @Published private(set) var mine: [RepoRecord] = []
+    @Published private(set) var userTags: [String: [String]] = [:]
 
     private let fileURL: URL
 
@@ -223,9 +224,29 @@ final class RepoLibraryStore: ObservableObject {
         save()
     }
 
+    func remove(_ record: RepoRecord) {
+        followed.removeAll { $0.fullName == record.fullName }
+        mine.removeAll { $0.fullName == record.fullName }
+        save()
+    }
+
+    func userTags(for record: RepoRecord) -> [String] {
+        userTags[record.fullName] ?? []
+    }
+
+    func setUserTags(_ tags: [String], for record: RepoRecord) {
+        if tags.isEmpty {
+            userTags.removeValue(forKey: record.fullName)
+        } else {
+            userTags[record.fullName] = tags
+        }
+        save()
+    }
+
     private struct Payload: Codable {
         var followed: [RepoRecord]
         var mine: [RepoRecord]
+        var userTags: [String: [String]]?
     }
 
     private func load() {
@@ -233,10 +254,11 @@ final class RepoLibraryStore: ObservableObject {
               let payload = try? JSONDecoder().decode(Payload.self, from: data) else { return }
         followed = payload.followed
         mine = payload.mine
+        userTags = payload.userTags ?? [:]
     }
 
     private func save() {
-        let payload = Payload(followed: followed, mine: mine)
+        let payload = Payload(followed: followed, mine: mine, userTags: userTags)
         guard let data = try? JSONEncoder().encode(payload) else { return }
         try? data.write(to: fileURL, options: .atomic)
     }
@@ -322,7 +344,7 @@ final class RepoIconResolver: ObservableObject {
 
 @MainActor
 final class GitHubRepoBrowserModel: ObservableObject {
-    enum ListMode { case search, followed, mine }
+    enum ListMode { case search, library }
 
     @Published var query = ""
     @Published var tag: RepoTag? = nil
@@ -388,8 +410,11 @@ struct GitHubRepoView: View {
     @StateObject private var model = GitHubRepoBrowserModel()
     @ObservedObject private var library = RepoLibraryStore.shared
     @ObservedObject private var repoIcons = RepoIconResolver.shared
+    @ObservedObject private var provenance = GitHubProvenanceStore.shared
     @State private var detail: GitHubRepoSummary? = nil
     @State private var bindTarget: RepoRecord? = nil
+    @State private var tagEditTarget: RepoRecord? = nil
+    @State private var selectedTag: String? = nil
 
     var body: some View {
         NavigationStack {
@@ -407,10 +432,8 @@ struct GitHubRepoView: View {
                     switch model.listMode {
                     case .search:
                         searchResults
-                    case .followed:
-                        savedList(library.followed, empty: L10n.t("还没有关注的仓库", "No followed repos yet"))
-                    case .mine:
-                        savedList(library.mine, empty: L10n.t("我的仓库还是空的", "Your repo list is empty"))
+                    case .library:
+                        savedList
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -441,6 +464,9 @@ struct GitHubRepoView: View {
             .sheet(item: $detail) { repo in
                 RepoDetailView(repo: repo, onlyIPA: model.onlyIPA)
                     .environmentObject(downloadManager)
+            }
+            .sheet(item: $tagEditTarget) { record in
+                RepoTagSheet(record: record)
             }
             .sheet(item: $bindTarget) { record in
                 BindRepoSheet(record: record, apps: downloadManager.installedApps) { app in
@@ -520,35 +546,41 @@ struct GitHubRepoView: View {
         .padding(.horizontal)
     }
 
+    private var allLibraryRecords: [RepoRecord] {
+        var seen = Set<String>()
+        var out: [RepoRecord] = []
+        for record in library.mine + library.followed where !seen.contains(record.fullName) {
+            seen.insert(record.fullName)
+            out.append(record)
+        }
+        return out
+    }
+
+    private var allTags: [String] {
+        var set = Set<String>()
+        for record in allLibraryRecords {
+            for tag in (record.topics ?? []) { set.insert(tag) }
+            for tag in library.userTags(for: record) { set.insert(tag) }
+        }
+        return set.sorted()
+    }
+
+    private var filteredLibrary: [RepoRecord] {
+        guard let selectedTag else { return allLibraryRecords }
+        return allLibraryRecords.filter { record in
+            (record.topics ?? []).contains(selectedTag) || library.userTags(for: record).contains(selectedTag)
+        }
+    }
+
     private var listButtons: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Button {
-                if model.listMode == .followed {
+                selectedTag = nil
+                if model.listMode == .library {
                     model.listMode = .search
                     model.results = []
                 } else {
-                    model.listMode = .followed
-                    model.results = []
-                }
-            } label: {
-                Label(L10n.t("我的关注", "Followed"), systemImage: "star")
-                    .font(.subheadline)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(Capsule().fill(model.listMode == .followed
-                                               ? Color.accentColor.opacity(0.22)
-                                               : Color(uiColor: .tertiarySystemBackground)))
-            }
-            .buttonStyle(.plain)
-
-            Spacer()
-
-            Button {
-                if model.listMode == .mine {
-                    model.listMode = .search
-                    model.results = []
-                } else {
-                    model.listMode = .mine
+                    model.listMode = .library
                     model.results = []
                 }
             } label: {
@@ -556,12 +588,36 @@ struct GitHubRepoView: View {
                     .font(.subheadline)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
-                    .background(Capsule().fill(model.listMode == .mine
+                    .background(Capsule().fill(model.listMode == .library
                                                ? Color.accentColor.opacity(0.22)
                                                : Color(uiColor: .tertiarySystemBackground)))
             }
             .buttonStyle(.plain)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(allTags, id: \.self) { tag in
+                        Button {
+                            model.listMode = .library
+                            selectedTag = (selectedTag == tag) ? nil : tag
+                        } label: {
+                            Text(tag)
+                                .font(.caption)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Capsule().fill(selectedTag == tag
+                                                           ? Color.accentColor.opacity(0.22)
+                                                           : Color(uiColor: .tertiarySystemBackground)))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
         }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .stroke(Color.primary.opacity(0.10), lineWidth: 1))
         .padding(.horizontal)
     }
 
@@ -626,12 +682,16 @@ struct GitHubRepoView: View {
         }
     }
 
-    private func savedList(_ records: [RepoRecord], empty: String) -> some View {
-        Group {
+    private var savedList: some View {
+        let records = filteredLibrary
+        return Group {
             if records.isEmpty {
                 VStack {
                     Spacer()
-                    Text(empty).font(.footnote).foregroundColor(.secondary)
+                    Text(allLibraryRecords.isEmpty
+                         ? L10n.t("我的仓库还是空的", "Your repo list is empty")
+                         : L10n.t("没有符合标签的仓库", "No repos match this tag"))
+                        .font(.footnote).foregroundColor(.secondary)
                     Spacer()
                 }
             } else {
@@ -647,23 +707,25 @@ struct GitHubRepoView: View {
                         .buttonStyle(.plain)
                         .listRowBackground(Color.clear)
                         .swipeActions(edge: .leading, allowsFullSwipe: false) {
-                            Button(role: .destructive) {
-                                if model.listMode == .followed {
-                                    library.toggleFollow(record)
-                                } else {
-                                    library.removeMine(record)
-                                }
-                            } label: {
-                                Label(L10n.t("移除", "Remove"), systemImage: "trash")
-                            }
-                        }
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             Button {
                                 bind(record)
                             } label: {
                                 Label(L10n.t("绑定", "Bind"), systemImage: "link")
                             }
                             .tint(.accentColor)
+                        }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button {
+                                tagEditTarget = record
+                            } label: {
+                                Label(L10n.t("标签", "Tag"), systemImage: "tag")
+                            }
+                            .tint(.blue)
+                            Button(role: .destructive) {
+                                library.remove(record)
+                            } label: {
+                                Label(L10n.t("移除", "Remove"), systemImage: "trash")
+                            }
                         }
                     }
                 }
@@ -723,8 +785,8 @@ struct GitHubRepoView: View {
                 Label("\(record.stars)", systemImage: "star")
                     .font(.caption2)
                     .foregroundColor(.secondary)
-                if library.isMine(record) {
-                    Image(systemName: "checkmark.circle.fill").font(.caption2).foregroundColor(.green)
+                if provenance.sources.values.contains(where: { $0.ref == record.ref }) {
+                    Text(L10n.t("已绑定", "Bound")).font(.caption2).foregroundColor(.green)
                 }
             }
         }
@@ -978,6 +1040,23 @@ struct RepoDetailView: View {
         GitHubProvenanceStore.shared.sources.first { $0.value.ref == repo.ref }?.key
     }
 
+    /// Works even when the repo is not bound yet: fall back to an installed app with the
+    /// same (or a containing) name, so the button state does not depend on binding.
+    private var installedVersionForRepo: String? {
+        if let bundleID = boundBundleID {
+            return downloadManager.getInstalledVersion(bundleID: bundleID)
+        }
+        let name = repo.name.lowercased()
+        if let app = downloadManager.installedApps.first(where: { $0.name.lowercased() == name })
+            ?? downloadManager.installedApps.first(where: {
+                let n = $0.name.lowercased()
+                return n.contains(name) || name.contains(n)
+            }) {
+            return app.version
+        }
+        return nil
+    }
+
     private func assetVersion(_ asset: GitHubRelease.Asset, release: GitHubRelease) -> String? {
         if let range = asset.name.range(of: #"(\d+(?:\.\d+)+)"#, options: .regularExpression) {
             return String(asset.name[range])
@@ -1008,7 +1087,7 @@ struct RepoDetailView: View {
         let assetURL = URL(string: asset.browserDownloadURL)
         let local = assetURL.flatMap { downloadManager.getLocalFile(for: $0) }
         let version = assetVersion(asset, release: release)
-        let installed = boundBundleID.flatMap { downloadManager.getInstalledVersion(bundleID: $0) }
+        let installed = installedVersionForRepo
         let isIPA = asset.name.lowercased().hasSuffix(".ipa")
 
         if let url = assetURL, case .downloading(let progress, _, _) = downloadManager.getStatus(for: url) {
@@ -1102,6 +1181,48 @@ struct BindRepoSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(L10n.t("取消", "Cancel")) { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+
+struct RepoTagSheet: View {
+    let record: RepoRecord
+    @ObservedObject private var library = RepoLibraryStore.shared
+    @State private var text: String
+    @Environment(\.dismiss) private var dismiss
+
+    init(record: RepoRecord) {
+        self.record = record
+        _text = State(initialValue: RepoLibraryStore.shared.userTags(for: record).joined(separator: ", "))
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField(L10n.t("标签（逗号分隔）", "Tags (comma separated)"), text: $text)
+                } footer: {
+                    Text(L10n.t("标签只用于「我的仓库」的筛选，不影响搜索结果。",
+                                "Tags only filter My repos; search is unaffected."))
+                }
+            }
+            .navigationTitle(record.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L10n.t("取消", "Cancel")) { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(L10n.t("保存", "Save")) {
+                        let tags = text.split(whereSeparator: { $0 == "," || $0 == "，" })
+                            .map { $0.trimmingCharacters(in: .whitespaces) }
+                            .filter { !$0.isEmpty }
+                        library.setUserTags(tags, for: record)
+                        dismiss()
+                    }
                 }
             }
         }
