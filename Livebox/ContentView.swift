@@ -158,7 +158,7 @@ struct ContentView: View {
     
     var mainTabView: some View {
         TabView(selection: $selectedTab) {
-            GitHubRepoView()
+            GitHubRepoView(viewModel: viewModel)
                 .tabItem { Label(L10n.t("仓库", "Repos"), systemImage: "tray.full") }
                 .tag(4)
             StoreView(viewModel: viewModel)
@@ -356,6 +356,7 @@ struct StoreView: View {
     @ObservedObject var viewModel: AppStoreViewModel
     @EnvironmentObject var downloadManager: DownloadManager
     @State private var storeBindTarget: LocalApp?
+    @State private var storeDetailTarget: AppItem?
 
     private func isFeed(_ repo: SavedRepo) -> Bool {
         repo.url?.lastPathComponent == "bound_feed.json"
@@ -437,21 +438,24 @@ struct StoreView: View {
                 searchField
 
                 if !viewModel.savedRepos.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            sourceChip(L10n.t("全部", "All"), selected: viewModel.selectedRepoID == nil) {
-                                viewModel.selectedRepoID = nil
-                            }
-                            ForEach(fileSourceRepos) { repo in
-                                sourceChip(StoreView.repoName(repo.name),
-                                           selected: viewModel.selectedRepoID == repo.name) {
-                                    viewModel.selectedRepoID = repo.name
+                    HStack(spacing: 8) {
+                        sourceChip(L10n.t("全部", "All"), selected: viewModel.selectedRepoID == nil) {
+                            viewModel.selectedRepoID = nil
+                        }
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(fileSourceRepos) { repo in
+                                    sourceChip(StoreView.repoName(repo.name),
+                                               selected: viewModel.selectedRepoID == repo.name) {
+                                        viewModel.selectedRepoID = (viewModel.selectedRepoID == repo.name)
+                                            ? nil : repo.name
+                                    }
                                 }
                             }
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
                     }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
                     .background(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .stroke(Color.primary.opacity(0.10), lineWidth: 1)
@@ -487,6 +491,9 @@ struct StoreView: View {
             }
             .sheet(item: $storeBindTarget) { app in
                 ManualSourceSheet(app: app, viewModel: viewModel)
+            }
+            .navigationDestination(item: $storeDetailTarget) { app in
+                AppDetailView(app: app, viewModel: viewModel)
             }
         }
     }
@@ -535,6 +542,14 @@ struct StoreView: View {
                             bindFromStore(app)
                         } label: {
                             Label(L10n.t("绑定", "Bind"), systemImage: "link")
+                        }
+                        .tint(.accentColor)
+                    }
+                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                        Button {
+                            storeDetailTarget = app
+                        } label: {
+                            Label(L10n.t("详情", "Details"), systemImage: "chevron.right")
                         }
                         .tint(.accentColor)
                     }
@@ -970,9 +985,11 @@ struct DirectDownloadView: View {
 
     private func bookmarkRow(_ bookmark: URLBookmark) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: "globe")
-                .foregroundStyle(.blue)
-                .frame(width: 28, height: 28)
+            CachedImage(urlString: "https://www.google.com/s2/favicons?sz=64&domain=\(URL(string: bookmark.urlString)?.host ?? "")") {
+                Image(systemName: "globe").foregroundColor(.secondary)
+            }
+            .frame(width: 28, height: 28)
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
                 Text(bookmark.title)
                     .lineLimit(1)
@@ -1037,22 +1054,20 @@ struct DirectDownloadView: View {
                 }
                 Section {
                     if bookmarkStore.bookmarks.isEmpty {
-                        Text(L10n.t("还没有收藏的 URL，点右上角 + 添加。", "No saved URLs yet. Tap + to add one."))
+                        Text(L10n.t("还没有外链收藏，点右上角 + 添加。", "No saved links yet. Tap + to add one."))
                             .font(.caption)
                             .foregroundColor(.secondary)
                     } else {
                         ScrollView {
                             VStack(spacing: 0) {
                                 ForEach(bookmarkStore.bookmarks) { bookmark in
-                                    Button {
-                                        browsingBookmark = bookmark
-                                    } label: {
-                                        bookmarkRow(bookmark)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .onLongPressGesture(minimumDuration: 0.45) {
-                                        pendingBookmark = bookmark
-                                    }
+                                    bookmarkRow(bookmark)
+                                        .onTapGesture {
+                                            browsingBookmark = bookmark
+                                        }
+                                        .onLongPressGesture(minimumDuration: 0.45) {
+                                            pendingBookmark = bookmark
+                                        }
                                     .confirmationDialog(bookmark.title,
                                                         isPresented: Binding(
                                                             get: { pendingBookmark?.id == bookmark.id },
@@ -1075,7 +1090,7 @@ struct DirectDownloadView: View {
                     }
                 } header: {
                     HStack {
-                        Label(L10n.t("URL收藏", "Saved URLs"), systemImage: "bookmark")
+                        Label(L10n.t("外链收藏", "Saved links"), systemImage: "bookmark")
                         Spacer()
                         Button {
                             showAddBookmark = true
@@ -1729,7 +1744,7 @@ struct SettingsView: View {
                      : L10n.t("未启用", "Disabled"))
                     .foregroundColor(LCEnvironment.canInstallInPlace ? .green : .secondary)
             }
-            Toggle(L10n.t("文件级安装更新", "File-level install & update"), isOn: $fileLevelUpdateEnabled)
+            Toggle(L10n.t("实验性文件级安装更新", "Experimental file-level install & update"), isOn: $fileLevelUpdateEnabled)
                 .disabled(LCEnvironment.canInstallInPlace)
             Text(L10n.t("多任务未启用时，安装与更新都直接用新 ipa 的 .app 替换（更新时保留原数据容器），不走 LiveContainer；多任务启用时此开关不可用。安装前请退出被更新的 App，并建议先做一次完整快照。",
                         "When multitask is off, replace the .app directly from a new ipa (keeping the data container) instead of using LiveContainer's installer. Unavailable while multitask is on. Take a full snapshot first."))

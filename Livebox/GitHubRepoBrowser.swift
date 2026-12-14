@@ -203,6 +203,9 @@ final class RepoLibraryStore: ObservableObject {
 
     func isFollowed(_ record: RepoRecord) -> Bool { followed.contains { $0.fullName == record.fullName } }
     func isMine(_ record: RepoRecord) -> Bool { mine.contains { $0.fullName == record.fullName } }
+    func isInLibrary(_ record: RepoRecord) -> Bool {
+        followed.contains { $0.fullName == record.fullName } || mine.contains { $0.fullName == record.fullName }
+    }
 
     func toggleFollow(_ record: RepoRecord) {
         if let index = followed.firstIndex(where: { $0.fullName == record.fullName }) {
@@ -407,6 +410,7 @@ final class GitHubRepoBrowserModel: ObservableObject {
 
 struct GitHubRepoView: View {
     @EnvironmentObject var downloadManager: DownloadManager
+    @ObservedObject var viewModel: AppStoreViewModel
     @StateObject private var model = GitHubRepoBrowserModel()
     @ObservedObject private var library = RepoLibraryStore.shared
     @ObservedObject private var repoIcons = RepoIconResolver.shared
@@ -556,13 +560,23 @@ struct GitHubRepoView: View {
         return out
     }
 
-    private var allTags: [String] {
-        var set = Set<String>()
+    private struct TagOption: Identifiable {
+        let label: String
+        let value: String
+        var id: String { value }
+    }
+
+    /// The six fixed tags (localized) plus every tag the user added to a repo.
+    private var allLibraryTags: [TagOption] {
+        var out = RepoTag.allCases.map { TagOption(label: $0.title, value: $0.topic) }
+        var seen = Set(out.map { $0.value })
         for record in allLibraryRecords {
-            for tag in (record.topics ?? []) { set.insert(tag) }
-            for tag in library.userTags(for: record) { set.insert(tag) }
+            for tag in library.userTags(for: record) where !seen.contains(tag) {
+                seen.insert(tag)
+                out.append(TagOption(label: tag, value: tag))
+            }
         }
-        return set.sorted()
+        return out
     }
 
     private var filteredLibrary: [RepoRecord] {
@@ -596,16 +610,16 @@ struct GitHubRepoView: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    ForEach(allTags, id: \.self) { tag in
+                    ForEach(allLibraryTags) { tag in
                         Button {
                             model.listMode = .library
-                            selectedTag = (selectedTag == tag) ? nil : tag
+                            selectedTag = (selectedTag == tag.value) ? nil : tag.value
                         } label: {
-                            Text(tag)
+                            Text(tag.label)
                                 .font(.caption)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 5)
-                                .background(Capsule().fill(selectedTag == tag
+                                .background(Capsule().fill(selectedTag == tag.value
                                                            ? Color.accentColor.opacity(0.22)
                                                            : Color(uiColor: .tertiarySystemBackground)))
                         }
@@ -707,24 +721,44 @@ struct GitHubRepoView: View {
                         .buttonStyle(.plain)
                         .listRowBackground(Color.clear)
                         .swipeActions(edge: .leading, allowsFullSwipe: false) {
-                            Button {
-                                bind(record)
-                            } label: {
-                                Label(L10n.t("绑定", "Bind"), systemImage: "link")
+                            if isBound(record) {
+                                Button(role: .destructive) {
+                                    unbindRepo(record)
+                                } label: {
+                                    Label(L10n.t("解绑", "Unbind"), systemImage: "link.badge.minus")
+                                }
+                                .tint(.red)
+                            } else {
+                                Button {
+                                    bind(record)
+                                } label: {
+                                    Label(L10n.t("绑定", "Bind"), systemImage: "link")
+                                }
+                                .tint(.accentColor)
                             }
-                            .tint(.accentColor)
                         }
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button {
-                                tagEditTarget = record
-                            } label: {
-                                Label(L10n.t("标签", "Tag"), systemImage: "tag")
+                            if library.userTags(for: record).isEmpty {
+                                Button {
+                                    tagEditTarget = record
+                                } label: {
+                                    Label(L10n.t("添加标签", "Add tag"), systemImage: "tag")
+                                }
+                                .tint(.blue)
+                            } else {
+                                Button {
+                                    library.setUserTags([], for: record)
+                                } label: {
+                                    Label(L10n.t("移除标签", "Remove tags"), systemImage: "tag.slash")
+                                }
+                                .tint(.orange)
                             }
-                            .tint(.blue)
+                        }
+                        .contextMenu {
                             Button(role: .destructive) {
                                 library.remove(record)
                             } label: {
-                                Label(L10n.t("移除", "Remove"), systemImage: "trash")
+                                Label(L10n.t("移除仓库", "Remove repo"), systemImage: "trash")
                             }
                         }
                     }
@@ -732,6 +766,24 @@ struct GitHubRepoView: View {
                 .listStyle(.plain)
             }
         }
+    }
+
+    private func isBound(_ record: RepoRecord) -> Bool {
+        guard let ref = record.ref else { return false }
+        return provenance.sources.values.contains { $0.ref == ref }
+    }
+
+    private func unbindRepo(_ record: RepoRecord) {
+        guard let ref = record.ref else { return }
+        for (bundleID, bound) in provenance.sources where bound.ref == ref {
+            GitHubProvenanceStore.shared.removeBinding(for: bundleID)
+        }
+        Task {
+            await BoundSourceFeed.sync(viewModel: viewModel,
+                                       installedApps: downloadManager.installedApps,
+                                       force: true)
+        }
+        Logger.shared.log("RepoUnbind: \(record.fullName)")
     }
 
     private func bind(_ record: RepoRecord) {
@@ -754,6 +806,11 @@ struct GitHubRepoView: View {
         GitHubProvenanceStore.shared.setRef(ref, state: .confirmed, confidence: .manual, for: bundleID)
         GitHubProvenanceStore.shared.setAppName(record.name, for: bundleID)
         Logger.shared.log("RepoBind(manual): \(bundleID) -> \(record.fullName)")
+        Task {
+            await BoundSourceFeed.sync(viewModel: viewModel,
+                                       installedApps: downloadManager.installedApps,
+                                       force: true)
+        }
         NotificationManager.shared.show(
             title: L10n.t("已绑定", "Bound"),
             message: "\(record.name) → \(bundleID)",
@@ -868,18 +925,12 @@ struct RepoDetailView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    HStack(spacing: 12) {
-                        Button {
-                            library.toggleFollow(record)
-                        } label: {
-                            Image(systemName: library.isFollowed(record) ? "star.fill" : "star")
-                        }
-                        Button {
+                    Button(library.isInLibrary(record) ? L10n.t("移除", "Remove") : L10n.t("添加", "Add")) {
+                        if library.isInLibrary(record) {
+                            library.remove(record)
+                        } else {
                             library.addMine(record)
-                        } label: {
-                            Image(systemName: library.isMine(record) ? "checkmark.circle.fill" : "plus.circle")
                         }
-                        .disabled(library.isMine(record))
                     }
                 }
                 ToolbarItem(placement: .cancellationAction) {

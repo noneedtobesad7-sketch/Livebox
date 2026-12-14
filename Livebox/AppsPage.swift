@@ -601,6 +601,16 @@ struct InstalledAppsView: View {
                         onManualBind: { manualTarget = $0 }
                     )
                     .listRowBackground(Color.clear)
+                    .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                        if github.confirmedSlug(for: app.bundleID) != nil {
+                            Button {
+                                unbind(app)
+                            } label: {
+                                Label(L10n.t("解绑", "Unbind"), systemImage: "link.badge.minus")
+                            }
+                            .tint(.red)
+                        }
+                    }
                 }
             }
             .listStyle(.plain)
@@ -753,6 +763,15 @@ struct InstalledAppsView: View {
                 message: L10n.t("已刷新 \(repoIDs.count) 个源 · 全部已是最新",
                                 "Refreshed \(repoIDs.count) source(s) · everything is up to date"),
                 type: .info)
+        }
+    }
+
+    private func unbind(_ app: LocalApp) {
+        GitHubProvenanceStore.shared.removeBinding(for: app.bundleID)
+        Task {
+            await BoundSourceFeed.sync(viewModel: viewModel,
+                                       installedApps: downloadManager.installedApps,
+                                       force: true)
         }
     }
 
