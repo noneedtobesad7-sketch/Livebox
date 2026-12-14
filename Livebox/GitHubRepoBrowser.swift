@@ -291,6 +291,11 @@ final class RepoIconResolver: ObservableObject {
         icons[record.fullName] ?? record.avatarURL
     }
 
+    func clear() {
+        icons = [:]
+        UserDefaults.standard.removeObject(forKey: defaultsKey)
+    }
+
     func prefetch(_ repos: [GitHubRepoSummary]) {
         guard let token = UserDefaults.standard.string(forKey: "kGitHubToken"), !token.isEmpty else { return }
         for repo in repos where icons[repo.fullName] == nil && !inFlight.contains(repo.fullName) {
@@ -581,9 +586,10 @@ struct GitHubRepoView: View {
 
     private var filteredLibrary: [RepoRecord] {
         guard let selectedTag else { return allLibraryRecords }
-        return allLibraryRecords.filter { record in
-            (record.topics ?? []).contains(selectedTag) || library.userTags(for: record).contains(selectedTag)
+        if RepoTag.allCases.contains(where: { $0.topic == selectedTag }) {
+            return allLibraryRecords.filter { (($0.topics ?? []).contains(selectedTag)) }
         }
+        return allLibraryRecords.filter { library.userTags(for: $0).contains(selectedTag) }
     }
 
     private var listButtons: some View {
@@ -969,10 +975,9 @@ struct RepoDetailView: View {
     private var introCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(L10n.t("介绍", "About")).font(.headline)
-            Text(repo.description?.isEmpty == false ? repo.description! : L10n.t("这个仓库没有填写介绍，可以打开 GitHub 页面查看。",
-                                                                              "This repository has no description. Open GitHub to read more."))
-                .font(.footnote)
-                .foregroundColor(.secondary)
+            TranslatableText(original: repo.description?.isEmpty == false ? repo.description! : L10n.t("这个仓库没有填写介绍，可以打开 GitHub 页面查看。",
+                                                                                                        "This repository has no description. Open GitHub to read more."),
+                             textFont: .footnote)
             if let topics = repo.topics, !topics.isEmpty {
                 Text(topics.prefix(6).map { "#" + $0 }.joined(separator: "  "))
                     .font(.caption2)

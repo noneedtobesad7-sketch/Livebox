@@ -281,3 +281,43 @@ struct CachedImage<Placeholder: View>: View {
         image = downloaded
     }
 }
+
+/// Site favicon with fallbacks (Google s2 → DuckDuckGo → /favicon.ico). Shared by the saved
+/// links list and the external-links section in source management.
+struct FaviconView: View {
+    let urlString: String
+    @State private var image: UIImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image).resizable()
+            } else {
+                Image(systemName: "globe").foregroundColor(.secondary)
+            }
+        }
+        .task(id: urlString) { await load() }
+    }
+
+    private func load() async {
+        guard let host = URL(string: urlString)?.host, !host.isEmpty else { return }
+        let candidates = [
+            "https://www.google.com/s2/favicons?sz=64&domain=\(host)",
+            "https://icons.duckduckgo.com/ip3/\(host).ico",
+            "https://\(host)/favicon.ico"
+        ]
+        for candidate in candidates {
+            guard let url = URL(string: candidate) else { continue }
+            if let cached = RemoteImageCache.shared.image(for: url) {
+                image = cached
+                return
+            }
+            guard let (data, response) = try? await URLSession.shared.data(from: url),
+                  (response as? HTTPURLResponse)?.statusCode ?? 200 < 400,
+                  let downloaded = UIImage(data: data) else { continue }
+            RemoteImageCache.shared.store(downloaded, for: url)
+            image = downloaded
+            return
+        }
+    }
+}

@@ -6,6 +6,21 @@ struct ContentView: View {
     @StateObject private var downloadManager = DownloadManager()
     @Environment(\.scenePhase) private var scenePhase
     @State private var selectedTab: Int = 4
+    @State private var tabResetTokens: [Int: Int] = [:]
+
+    /// Re-tapping the current tab bumps a token, which rebuilds that tab back to its first state.
+    private var tabSelection: Binding<Int> {
+        Binding(
+            get: { selectedTab },
+            set: { newValue in
+                if newValue == selectedTab {
+                    tabResetTokens[newValue, default: 0] += 1
+                } else {
+                    selectedTab = newValue
+                }
+            }
+        )
+    }
     @State private var showSetupAlert = false
     @State private var showSetupPicker = false
     @State private var showFilePickerHelp = false
@@ -157,20 +172,25 @@ struct ContentView: View {
     }
     
     var mainTabView: some View {
-        TabView(selection: $selectedTab) {
+        TabView(selection: tabSelection) {
             GitHubRepoView(viewModel: viewModel)
+                .id(tabResetTokens[4] ?? 0)
                 .tabItem { Label(L10n.t("仓库", "Repos"), systemImage: "tray.full") }
                 .tag(4)
             StoreView(viewModel: viewModel)
+                .id(tabResetTokens[0] ?? 0)
                 .tabItem { Label("Store", systemImage: "bag") }
                 .tag(0)
             InstalledAppsView(selectedTab: $selectedTab, viewModel: viewModel)
+                .id(tabResetTokens[1] ?? 0)
                 .tabItem { Label("Apps", systemImage: "square.grid.2x2") }
                 .tag(1)
             DirectDownloadView(viewModel: viewModel)
+                .id(tabResetTokens[2] ?? 0)
                 .tabItem { Label("Download", systemImage: "arrow.down.circle") }
                 .tag(2)
             SettingsView(viewModel: viewModel)
+                .id(tabResetTokens[3] ?? 0)
                 .tabItem { Label("Settings", systemImage: "gear") }
                 .tag(3)
         }
@@ -545,14 +565,15 @@ struct StoreView: View {
                         }
                         .tint(.accentColor)
                     }
-                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                        Button {
-                            storeDetailTarget = app
-                        } label: {
-                            Label(L10n.t("详情", "Details"), systemImage: "chevron.right")
-                        }
-                        .tint(.accentColor)
-                    }
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 30)
+                            .onEnded { value in
+                                if value.translation.width < -60,
+                                   abs(value.translation.height) < abs(value.translation.width) {
+                                    storeDetailTarget = app
+                                }
+                            }
+                    )
                 }
             }
             .listStyle(.plain)
@@ -985,11 +1006,9 @@ struct DirectDownloadView: View {
 
     private func bookmarkRow(_ bookmark: URLBookmark) -> some View {
         HStack(spacing: 12) {
-            CachedImage(urlString: "https://www.google.com/s2/favicons?sz=64&domain=\(URL(string: bookmark.urlString)?.host ?? "")") {
-                Image(systemName: "globe").foregroundColor(.secondary)
-            }
-            .frame(width: 28, height: 28)
-            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            FaviconView(urlString: bookmark.urlString)
+                .frame(width: 28, height: 28)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
                 Text(bookmark.title)
                     .lineLimit(1)
@@ -1512,6 +1531,7 @@ struct SettingsView: View {
     @AppStorage("kStoreIncludePrereleases") private var storeIncludePrereleases = true
     @AppStorage("kFileLevelUpdate") private var fileLevelUpdateEnabled = false
     @AppStorage("kUpdateCheckIncludesExternalLinks") private var updateCheckIncludesExternalLinks = true
+    @ObservedObject private var cacheManager = CacheManager.shared
     @AppStorage("kUpdateCheckSeconds") private var updateCheckSeconds = 28800
     @AppStorage("kUpdateCheckSeconds2") private var updateCheckSeconds2 = 28800
     @AppStorage("kSkipRefreshWithoutToken") private var skipRefreshWithoutToken = true
@@ -1589,12 +1609,16 @@ struct SettingsView: View {
                 repositoriesSection
                 dataRestoreSection
                 logsSection
+                cacheSection
         aboutSection
             }
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.visible, for: .navigationBar)
-            .onAppear { restoreTokenStatus() }
+            .onAppear {
+                restoreTokenStatus()
+                cacheManager.refresh()
+            }
             .onChange(of: gitHubToken) { _ in scheduleTokenValidation() }
             .onDisappear { tokenValidation?.cancel() }
             .fileImporter(isPresented: $showFolderImporter, allowedContentTypes: [.folder]) { res in 
@@ -2130,6 +2154,25 @@ struct SettingsView: View {
         showShareFile = true
     }
 
+    @ViewBuilder private var cacheSection: some View {
+        Section(L10n.t("缓存", "Cache")) {
+            HStack {
+                Text(L10n.t("当前缓存", "Current cache"))
+                Spacer()
+                Text(ByteCountFormatter.string(fromByteCount: cacheManager.totalBytes, countStyle: .file))
+                    .foregroundColor(.secondary)
+                Button(L10n.t("清理", "Clear")) {
+                    cacheManager.clear()
+                }
+                .buttonStyle(.borderless)
+            }
+            Text(L10n.t("清理图标、翻译与网页请求缓存；不会删除源、绑定、外链收藏、下载或备份。",
+                        "Clears icon, translation and web caches. Sources, bindings, saved links, downloads and backups are kept."))
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
+    }
+
     @ViewBuilder private var logsSection: some View {
         Section(L10n.t("日志", "Logs")) {
             Toggle(L10n.t("记录日志", "Enable logging"), isOn: $loggingEnabled)
@@ -2420,11 +2463,9 @@ struct RepoManagementView: View {
     @ViewBuilder
     private func externalRow(_ link: ExternalLink) -> some View {
         HStack(spacing: 10) {
-            CachedImage(urlString: "https://www.google.com/s2/favicons?sz=64&domain=\(URL(string: link.url)?.host ?? "")") {
-                Image(systemName: "globe").foregroundColor(.secondary)
-            }
-            .frame(width: 28, height: 28)
-            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            FaviconView(urlString: link.url)
+                .frame(width: 28, height: 28)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
                 Text(link.url)
                     .foregroundColor(link.state == .ignored ? .secondary : .primary)

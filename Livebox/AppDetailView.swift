@@ -130,9 +130,7 @@ struct AppDetailView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("About")
                 .font(.headline)
-            Text(app.localizedDescription ?? "No description available.")
-                .font(.body)
-                .foregroundColor(.primary)
+            TranslatableText(original: app.localizedDescription ?? "No description available.")
         }
         .padding(.horizontal)
     }
