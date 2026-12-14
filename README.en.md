@@ -4,11 +4,11 @@
 
 <img src="./screenshots/livebox_icon.png" width="120" alt="Livebox">
 
-**Download, update and back up sideloaded apps from inside LiveContainer.**
+**Manage sideloaded apps inside LiveContainer: download, update and back up.**
 
-Livebox is a maintained fork of [Lolendor/LBox](https://github.com/Lolendor/LBox) (MIT, discontinued), rebuilt around one job: running as a guest inside LiveContainer while managing sources, GitHub bindings, update checks, ipa downloads, backups and snapshots — all following the way LiveContainer actually installs apps.
+Livebox is a continuation of [Lolendor/LBox](https://github.com/Lolendor/LBox) (MIT, discontinued), rebuilt around one job: running as a guest inside LiveContainer while managing GitHub repositories, store sources, update checks, ipa downloads, backups and snapshots — all following the way LiveContainer actually installs apps.
 
-> This repository ships **unsigned IPAs**. Sign them yourself (Sideloadly / AltStore / SideStore).
+> This repository ships **unsigned IPAs** only. Sign them yourself (Sideloadly / AltStore / SideStore, etc.).
 
 ---
 
@@ -17,139 +17,179 @@ Livebox is a maintained fork of [Lolendor/LBox](https://github.com/Lolendor/LBox
 - [Why](#why)
 - [Features](#features)
 - [Requirements](#requirements)
-- [Install & first-run setup](#install--first-run-setup)
-- [Multitask is required](#multitask-is-required)
-- [How an install or update works](#how-an-install-or-update-works)
+- [Install and first setup](#install-and-first-setup)
+- [Multitask and file-level install](#multitask-and-file-level-install)
+- [The full install/update flow](#the-full-installupdate-flow)
 - [Folder layout](#folder-layout)
 - [Screenshots](#screenshots)
-- [Troubleshooting](#troubleshooting)
+- [FAQ](#faq)
 - [Version history](#version-history)
 - [Building it yourself](#building-it-yourself)
-- [License & credits](#license--credits)
+- [License and credits](#license-and-credits)
 
 ---
 
 ## Why
 
-LiveContainer runs re-signed apps on a non-jailbroken device, but it only runs them. Finding builds, downloading them, keeping an older copy and putting it back is a separate problem.
+LiveContainer can run re-signed apps on a non-jailbroken device, but it only handles *running* them. Finding updates, downloading them, keeping the old build and putting it back is somebody else's job.
 
-Livebox covers that:
+Livebox covers that part:
 
-- Search and download from AltStore / SideStore / any AltStore-compatible source
-- Bind installed apps to GitHub Releases and compare versions
-- Keep downloads, archived ipas, backups and full snapshots apart
-- Hand every install to LiveContainer's own installer — only that path patches the binary so the app launches inside LC and keeps its data
+- Browse AltStore / SideStore / any AltStore-compatible source and download ipa files
+- Search GitHub repositories directly from the "Repos" tab, browse releases and download ipa files; bind a repository to an installed app later when you want update checks
+- Downloads, "latest" copies, backups and snapshots are managed separately; keep a copy of the old build and its data before updating
+- Installation: hand the ipa to LiveContainer's installer when multitask is on, or enable the experimental **file-level install/update** when multitask is off to replace the `.app` directly while keeping its data container
 
-Livebox is itself a guest inside LiveContainer, and its UI and install hand-off follow from that.
+Livebox itself is a guest running inside LiveContainer, so the UI and the install hand-off are designed around that.
 
 ## Features
 
+**Repos (GitHub repositories)**
+
+- Search GitHub repositories (app name / repo name / author); 10 results per page, "Load more" keeps going
+- **Tags**: Emulator / Music / Video / Tools / Games / Sideload — tap to search that topic, tap again for all
+- **Only ipa**: keep only repos whose releases contain a `.ipa` asset (checks each repo's releases; a token is recommended)
+- Sort: best match / Star / recently updated
+- Repository detail: About (with a **Translate** button using on-device translation, iOS 18+), README preview images, releases and assets — up to 3 assets per release with inner scrolling; "Only ipa" decides whether only `.ipa` assets are listed
+- ipa asset button: progress ring while downloading; **Install** once downloaded; **Installed / Update / Download** based on the installed version
+- Top-right **Add / Remove** puts a repository in "My repos"
+- "My repos" rows: swipe right to Bind / Unbind, swipe left to Add / Remove tags, long press to Remove repo; bound repos show "Bound"
+- Tags = the 6 fixed tags (matched against repo topics) + your own tags; they filter "My repos" only and do not affect search
+- Downloads and installs from Repos/Store do **not** automatically write a binding or "My repos" entry; binding is always a manual action
+
 **Store**
 
-- Top: **My sources** (source picker; built-in + everything you added), **External** and **My bindings** (local feeds generated from external links and GitHub bindings)
-- Search, sort by name / name (Z-A) / version / release date
-- Optional strict grouping by bundle ID + name + source + description
-- Detail page button follows the state: **Get → Update → Latest / Install**, with a fixed **Open** button once installed
+- Top: **All** (fixed) + one button per source (horizontal scroll); tap once to show that source, tap again for All
+- Search; sort by name / name (Z-A) / version / release date
+- Rows: swipe right to **Bind** (opens the manual GitHub binding sheet), swipe left to open the detail page; bound rows show "Bound"
+- Same app from different sources is listed separately (bundle ID + name + source + description)
+- Detail button follows state: **Get → Update → Latest / Install**; the description has a Translate button
 
 **My Apps**
 
-- Four tabs: **Sources / External / Bound / Unbound**
-  - Sources: any app that exists in one of *My sources* (regardless of how it was installed)
-  - External: not in any source, but bound to a direct .ipa link (HEAD-only change detection)
-  - Bound: not in any source, but has a GitHub binding
-  - Unbound: none of the above
-- Row button: **Download → Install → Latest**, with progress / continue while downloading
-- Bulk: **Update All** (download missing ipas) / **Install All** (serial hand-off to LiveContainer) / **No Updates**
-- "Refresh sources" only refreshes the sources that contain these apps; "Check updates" queries GitHub Releases
+- Two tabs only: **Bound / Unbound**. Bound means a confirmed GitHub binding; sources and external links no longer decide the category
+- Bound rows: swipe right to **Unbind**
+- Row button: **Download → Install → Latest** with progress; bulk Update All / Install All
+- "Refresh sources" only refreshes sources containing these apps; "Check updates" pulls GitHub Releases and external links
+- Long press an app: search by name / bundle ID; bind an update source manually; re-confirm the update source; roll back to the old ipa / full snapshot; share `LCAppInfo.plist`; file-level install/update (when the switch is on and multitask is off); delete the app
 
 **Download manager**
 
+- **Saved links**: bookmark web pages (with site icons); open them in the in-app browser — downloads on the page hand off to Livebox's own downloader using the page's cookies, so closing the page does not cancel them (progress / completion shown at the bottom); long press a row to delete
+- Download history: newest 3 rows, retry for failures, deleted files are marked
 - Four segments: **Downloads / Latest / Backups / Snapshots**
-- History: newest 3 rows, fixed height, retry for failures, deleted files are marked
 - "Import local IPA": keep both or replace on name clashes
 - Each segment shows location, item count and recursive size
 
 **Backups**
 
-| Feature | Folder | Count |
+| Capability | Folder | Copies |
 |---|---|---|
 | Keep newest downloaded ipa | `ipa_backups/latest/` | newest N versions per app |
-| Back up current ipa before update | `ipa_backups/current/` | N old installers per app |
-| Full snapshot before update | `ipa_fullsnapshots/` | N snapshots per app (`.app` + data container) |
+| Back up current ipa before updating | `ipa_backups/current/` | N old installers per app |
+| Full snapshot before updating | `ipa_fullsnapshots/` | N snapshots per app (`.app` + data container) |
 
-- Oldest entries are pruned first; ipa backups and snapshots live in separate folders
-- Rollback entries are always visible in the long-press menu: roll back to an old ipa (through LC) or to a full snapshot (file-level restore with rollback on failure)
+- Oldest copies are removed first; ipa backups and snapshots are pruned separately
+- Rollback entries in the long-press sheet: roll back to an old ipa (via LC install) or to a full snapshot (file-level restore with rollback on failure)
+
+**Settings**
+
+- **GitHub Token**: save / verify / delete; no automatic check on entering Settings, verify manually
+- **IPA sources**: manage sources (files / bindings / external links), source sort, two refresh intervals, automatic refresh, include pre-releases / external links
+- **App**: include pre-releases in update checks, backup and snapshot settings
+- **Livebox status**: multitask status; **Experimental file-level install & update** switch (cannot be enabled while multitask is on)
+- **Cache**: shows the current cache size and clears it (icons, translations, web cache)
+- **Data restore**: export / import sources, bindings and external links (JSON)
+- **Logs**: toggle, size, view, export, clear
+- **About**: check for self-updates, one-tap reset (clears sources, bindings, external links, token, folders and settings; keeps downloaded ipas, backups and snapshots)
 
 **Other**
 
-- Chinese/English UI (follow system / Simplified Chinese / English), dark mode
-- Logs: toggle, view and export `app.log` (installs, polling, archiving, GitHub calls and rate limits, external link checks, icon sources, self-update checks)
+- Bilingual UI (follow system / 简体中文 / English), dark mode
+- **On-device translation** for Store / Repos descriptions (Apple Translation framework, target follows the app language, results cached; requires iOS 18+)
+- Logs: installs, polling, archiving, GitHub calls and rate limits, external link checks, icon sources, translation failures, cache clears, self-update checks
 - Settings › Open-source licenses: Livebox (based on LBox, MIT), ZIPFoundation (MIT), LiveContainer
 
 ## Requirements
 
 | Item | Requirement |
 |---|---|
-| OS | iOS / iPadOS **17.6+**, arm64 |
-| LiveContainer | **3.5.0+** (multitask arrived in 3.5.0) |
-| LC install option | **Keep App Extensions** (the `LiveProcess` extension) |
-| Classic mode | Must be **off** |
-| Signing | Sign it yourself; builds here are **unsigned** |
+| OS | iOS / iPadOS **17.6+**, arm64 (on-device translation needs **iOS 18+**) |
+| LiveContainer | **3.5.0+** (multitask was introduced in 3.5.0) |
+| LC install option | **Keep App Extensions** (keeps the `LiveProcess` extension) |
+| Classic mode | must stay **off** (it disables multitask entirely) |
+| Signing | sign it yourself; artifacts here are **unsigned** |
 
-## Install & first-run setup
+## Install and first setup
 
-1. Sign `Livebox-x.y.z-unsigned.ipa` (Sideloadly / AltStore / SideStore) and install it — preferably into LiveContainer.
-2. Open Livebox; the first launch asks to finish setup.
+1. Sign `Livebox-x.y.z-unsigned.ipa` with Sideloadly / AltStore / SideStore and install it (inside LiveContainer is recommended).
+2. Open Livebox; the first launch asks to finish setup — tap "Open Settings".
 3. Settings › Folders:
-   - **LiveContainer folder** — where LC keeps its data
-   - **Storage root** — a folder you can find later
-4. Four paths are shown: downloads, latest, backups, snapshots.
-5. Check the built-in sources or add your own; bind GitHub repositories if you want update checks.
+   - **LiveContainer folder**: LC's data folder (Livebox hands ipas to it for installation)
+   - **Storage root**: a folder you can find
+4. Four paths are shown once picked: downloads, latest, backups, snapshots.
+5. Check the built-in sources or add your own in Settings › IPA sources; search and bind GitHub repos from the Repos tab, or bind from My Apps.
 
-## Multitask is required
+## Multitask and file-level install
 
-In **single-task** mode LC's process *becomes* the guest (Livebox), so the host UI is gone and LC's guest hook rejects `livecontainer://install`.
+**Multitask (default, recommended)**: in single-task mode the LC process itself becomes the guest (Livebox), so the host UI is gone and `livecontainer://install` is intercepted by LC's guest hook — the install does nothing or asks you to restart. In multitask mode the guest runs in the `LiveProcess` extension while the host stays alive, so the install request is received and LC shows its dialog. Configure it once (either):
 
-In **multitask** mode the guest runs in the `LiveProcess` extension while the host stays alive, so the install request is received and LC shows its dialog.
+- LiveContainer → Livebox app settings → Multitask → **Yes** (Livebox only)
+- or LC **Settings › Multitask** → **Auto Launch in Multitask Mode** (global)
 
-Set it once:
+**File-level install & update (experimental)**: Settings › Livebox status → turn on "Experimental file-level install & update" (only available while multitask is **off**). Installs/updates then put the new `.app` directly into LC's `Applications/`:
 
-- LC → Livebox app settings → Multitask → **Yes**, or
-- LC → Settings › Multitask → enable **Auto Launch in Multitask Mode**
+- Update: copies `LCContainers` / `LCDataUUID` from the old `.app`'s `LCAppInfo.plist` into the new `.app` first, then replaces the folder under the same name — the data container is kept
+- New install: no old `.app`; the bundle is placed in `Applications/` and LC creates the container on first launch
+- If the old `.app` has no `LCAppInfo.plist`, the update is cancelled with a prompt (avoids creating an empty container)
+- The switch is disabled while multitask is on; with the switch off and multitask off you still get the multitask prompt
+- Quit the app being updated first, and take a full snapshot first
 
-Livebox checks this before every install and shows a guide (with a copy button) instead of firing a URL that cannot work.
+## The full install/update flow
 
-## How an install or update works
+Multitask (LiveContainer) flow:
 
 ```
-Tap Download        → ipa lands in ipa_downloads, button becomes Install
-Tap Install         → validate the ipa → archive to ipa_backups/latest
-                    → back up the current build to ipa_backups/current (optional)
-                    → full snapshot to ipa_fullsnapshots (optional)
-                    → copy a throwaway file into LC's hand-off folder
-                    → open livecontainer://install?url=…
+Store / Apps / Repos "Download" → ipa lands in ipa_downloads, button becomes "Install"
+"Install"                       → validate ipa → archive to ipa_backups/latest
+                                → back up current build to ipa_backups/current (optional)
+                                → full snapshot to ipa_fullsnapshots (optional)
+                                → copy to LC hand-off folder
+                                → open livecontainer://install?url=…
 LC shows "Replace / Install as new" → choose Replace to keep data
-LC patches and installs → back to Livebox
-Version polling sees the new build → list reloads → button becomes Latest
+LC patches and installs          → back to Livebox
+Polling sees the version change  → lists refresh, button settles on "Latest"
+```
+
+File-level flow (switch on, multitask off):
+
+```
+pick ipa → validate → archive → back up current ipa (optional)
+         → unzip → read old LCAppInfo.plist (LCContainers / LCDataUUID)
+         → write into new .app → replace under the same folder name (rollback on failure)
+         → refresh app list
 ```
 
 Notes:
 
-- The original download is never deleted; only the hand-off copy is consumed by LC
-- Hand-off copies are cleaned on foreground and anything older than 10 minutes at launch
+- Downloaded files are never deleted; LC only deletes the hand-off copy
+- Hand-off copies are cleaned on return to foreground and leftovers older than 10 minutes are cleaned at launch
 - The "Replace / Install as new" dialog belongs to LC and **must be tapped by you**
-- Bulk updates run serially; if no version change is detected within 120 s the queue pauses and asks Continue / Stop
+- Batch updates run serially; if no version change is seen within 120 seconds it pauses and asks "next / stop"
 
 ## Folder layout
 
 ```
-<storage root>
-├── ipa_downloads/            downloaded and imported ipas (never auto-deleted)
+<your storage root>
+├── ipa_downloads/            downloaded and imported ipas (install source, never auto-deleted)
 ├── ipa_backups/
 │   ├── latest/               "keep newest downloaded ipa"
-│   └── current/              "back up current ipa before update"
-└── ipa_fullsnapshots/        full snapshots (<App>_<version>_<uuid>/)
+│   └── current/              "back up current ipa before updating"
+└── ipa_fullsnapshots/        "full snapshot before updating" (<App>_<version>_<uuid>/)
 ```
+
+- All three file areas are managed from the Download tab
+- Snapshots are folders, not ipas; size accounting is recursive
 
 ## Screenshots
 
@@ -161,27 +201,38 @@ Notes:
 |---|---|
 | ![Downloads](./screenshots/downloads.png) | ![Settings](./screenshots/settings.png) |
 
-## Troubleshooting
+> Screenshots may lag behind the current version.
 
-**Tapping Install does nothing.**
-Multitask is off. Set it once as described above, restart Livebox and retry.
+## FAQ
 
-**The button still says Install after installing.**
-Livebox polls every 2 s for up to 120 s, but the change only happens after LC's "Replace". Rolling tags (`nightly`) additionally require the release date to be newer than the installed build.
+**Tapping Install does nothing?**
+Multitask is off and the experimental file-level switch is off too. Configure multitask as above, or enable file-level install while multitask is off.
 
-**"No permission to access ipa_downloads".**
-The storage root's security scope went stale (common after an overwrite install). Re-select the root in Settings › Folders; since 2.2.0 the app also re-acquires access before writing.
+**The button still says "Install" after installing?**
+With LC install, Livebox polls the installed version every 2 seconds for up to 120 seconds, but it only changes once you tap "Replace" in LC. File-level installs refresh the list immediately. Rolling tags (e.g. `nightly`) also require the release date to be newer than the install date.
 
-**GitHub checks or binding fail.**
-Usually rate limiting: 60 requests/hour without a token, and **each bound repo costs one request**. Add a read-only token (Public repositories + Contents: Read-only) in Settings › GitHub Token to raise it to 5000/hour, or disable automatic refresh.
+**"No permission to access ipa_downloads"?**
+The storage root's permission is stale (common after reinstalling). Pick the root again in Settings › Folders.
 
-**A downloaded ipa disappeared.**
-It does not: since 2.0.7 downloads are only saved, never deleted or auto-installed. Only the LC hand-off copy is removed.
+**GitHub check / binding fails?**
+Usually rate limits: without a token, 60 requests/hour, and each bound repo costs one request; the Repos search API is about 10 requests/minute without a token, and "Only ipa" checks each repo's releases. Add a read-only token (Public repositories + Contents: Read-only) in Settings › GitHub Token to raise it to 5000 requests/hour, or reduce automatic refresh.
 
-**An app is missing from the Sources tab.**
-The tab is based on presence in *My sources*. Make sure the source is enabled and has been fetched successfully.
+**Downloaded ipa files disappeared?**
+They do not. Since 2.0.7 downloads are only written to disk — never deleted, never auto-installed. Only the LC hand-off copy is removed.
 
-**Need to diagnose something?**
+**Why are "Sources" and "External" gone from My Apps?**
+Only "Bound / Unbound" remain. A confirmed GitHub binding wins; sources and external links no longer decide the category. External links are still managed in Settings › Manage sources › My external links.
+
+**What does "Bind" on Repos / Store do?**
+It links an installed app to a GitHub repository so updates can be checked in My Apps › Bound. On Repos you swipe right (or use Add in the detail page) on a repo and bind it; on Store, swipe right opens the manual GitHub binding sheet (the app must be installed).
+
+**Why is there no Translate button?**
+On-device translation needs iOS 18 or newer; on iOS 17.x the description is shown as-is. The first translation asks to download the language pack.
+
+**File-level update failed?**
+If the old `.app` has no `LCAppInfo.plist` the update is cancelled (to avoid an empty container); also quit the app being updated first. Roll back to the old build or a full snapshot from Apps or Repos.
+
+**How to debug?**
 Settings › Logs › Export log and send `app.log` (home path is replaced with `~`, tokens are masked).
 
 ## Version history
@@ -203,25 +254,30 @@ Settings › Logs › Export log and send `app.log` (home path is replaced with 
 | **2.4.5 – 2.4.6** | Source scan throttling and failure reasons, unified banners, app count bar |
 | **2.4.7 – 2.4.9** | Bound-feed icons, self-update check, external links |
 | **2.4.10 – 2.5.4** | UI fixes and rework: source manager groups, page titles, download cards, settings copy |
+| **2.5.5 – 2.6.0** | Failure reason breakdown, cancellation log filter, manual token verify, store pre-release switch, icon cache, experimental file-level install/update, project renamed Livebox |
+| **2.6.1 – 2.6.4** | Token button row, per-file long-press actions, web download indicator, long-press actions sheet |
+| **2.7.0 – 2.7.4** | GitHub Repos tab (search/tags/sort/detail/library), saved links and in-app browser, download states |
+| **2.8.0 – 2.8.2** | Bound-first apps, two app tabs, store source buttons / swipe bind / swipe-to-detail, repo tags and swipe binding, on-device translation, cache clearing, tab reset |
 
 Full notes: [Releases](https://github.com/noneedtobesad7-sketch/Livebox/releases).
 
 ## Building it yourself
 
-No Mac needed — GitHub Actions produces the unsigned build:
+No Mac needed — build the unsigned package on GitHub Actions:
 
 ```
-edit → push → Actions "Unsigned Build (Artifact)" → download Livebox-IPA.zip → unzip for Livebox.ipa
+change code → push → Actions "Unsigned Build (Artifact)" → download Livebox-IPA.zip → unzip for Livebox.ipa
 ```
 
-- The project uses `objectVersion = 77`, so **Xcode 26+** is required. CI defaults to `macos-latest`; switch `runs-on` to `macos-26` when the queue stalls (an Xcode 16 / iOS 18 SDK build reverts the UI to the old look)
-- Only SPM dependency: ZIPFoundation 0.9.20
+- Project `objectVersion = 77` requires **Xcode 26+**; CI uses `macos-26` (Xcode 26.5 / iOS 26.5 SDK). `macos-26` is a preview image with limited capacity; jobs are cancelled after 15 minutes in the queue — just re-run
+- `macos-15` is not recommended: its default Xcode is 16 (iOS 18 SDK), which makes the UI fall back to the old look; you would have to select Xcode 26.3 manually, and the SDK becomes iOS 26.2
+- Only one SPM dependency: ZIPFoundation 0.9.20
 - Bundle ID: `NNSAD.Livebox`
 
-## License & credits
+## License and credits
 
-- Fork of [Lolendor/LBox](https://github.com/Lolendor/LBox), MIT License (see [LICENSE](./LICENSE))
-- Host runtime: [LiveContainer](https://github.com/LiveContainer/LiveContainer)
-- Unzipping: [ZIPFoundation](https://github.com/weichsel/ZIPFoundation)
+- Based on [Lolendor/LBox](https://github.com/Lolendor/LBox), MIT License (see [LICENSE](./LICENSE))
+- Host: [LiveContainer](https://github.com/LiveContainer/LiveContainer)
+- Unzip: [ZIPFoundation](https://github.com/weichsel/ZIPFoundation)
 - Icon: drawn by the author
-- The same notices are available in-app under Settings › Open-source licenses
+- In-app "Settings › Open-source licenses" shows the same notices
