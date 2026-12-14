@@ -64,11 +64,27 @@ enum TranslationTarget {
     static var language: Locale.Language { Locale.Language(identifier: identifier) }
 }
 
-/// Drop-in for a `Text` body: shows a 翻译 button and swaps to the on-device translation.
-/// Apple's Translation framework runs offline after the one-time language pack download.
+/// Drop-in for a `Text` body with a 翻译 button. Apple's Translation framework needs iOS 18;
+/// on older systems this falls back to the plain text.
 struct TranslatableText: View {
     let original: String
     var textFont: Font = .body
+
+    var body: some View {
+        if #available(iOS 18.0, *) {
+            TranslatableTextBody(original: original, textFont: textFont)
+        } else {
+            Text(original)
+                .font(textFont)
+                .foregroundColor(.primary)
+        }
+    }
+}
+
+@available(iOS 18.0, *)
+private struct TranslatableTextBody: View {
+    let original: String
+    let textFont: Font
 
     @State private var configuration: TranslationSession.Configuration?
     @State private var translated: String?
