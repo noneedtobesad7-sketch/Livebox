@@ -7,16 +7,25 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var selectedTab: Int = 4
     @State private var tabResetTokens: [Int: Int] = [:]
+    @State private var tabStage: [Int: Bool] = [:]
 
-    /// Re-tapping the current tab bumps a token, which rebuilds that tab back to its first state.
+    /// Re-tapping the current tab first rebuilds the tab's list (closes open swipe actions and
+    /// scrolls back to the top); tapping again rebuilds the whole tab (filters, search, ...).
     private var tabSelection: Binding<Int> {
         Binding(
             get: { selectedTab },
             set: { newValue in
                 if newValue == selectedTab {
-                    tabResetTokens[newValue, default: 0] += 1
+                    if tabStage[newValue] == true {
+                        tabStage[newValue] = false
+                        tabResetTokens[newValue, default: 0] += 1
+                    } else {
+                        tabStage[newValue] = true
+                        TabResetCenter.shared.inner[newValue, default: 0] += 1
+                    }
                 } else {
                     selectedTab = newValue
+                    tabStage[newValue] = false
                 }
             }
         )
@@ -377,6 +386,7 @@ struct StoreView: View {
     @EnvironmentObject var downloadManager: DownloadManager
     @State private var storeBindTarget: LocalApp?
     @State private var storeDetailTarget: AppItem?
+    @ObservedObject private var tabReset = TabResetCenter.shared
 
     private func isFeed(_ repo: SavedRepo) -> Bool {
         repo.url?.lastPathComponent == "bound_feed.json"
@@ -438,11 +448,12 @@ struct StoreView: View {
         if let installed = downloadManager.installedApps.first(where: { $0.bundleID == app.bundleIdentifier }) {
             storeBindTarget = installed
         } else {
-            NotificationManager.shared.show(
-                title: L10n.t("先安装再绑定", "Install first"),
-                message: L10n.t("这个 App 还没安装，安装后再绑定更新源。",
-                                "Install the app before binding an update source."),
-                type: .info)
+            // Binding works before installation: use a placeholder whose bundle ID is the app's.
+            storeBindTarget = LocalApp(name: app.name,
+                                       bundleID: app.bundleIdentifier,
+                                       version: app.version,
+                                       url: URL(fileURLWithPath: "/bound/\(app.bundleIdentifier)"),
+                                       iconURL: nil)
         }
     }
 
@@ -509,6 +520,7 @@ struct StoreView: View {
                 await ExternalSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps)
                 SourceRefresh.markFetched()
             }
+            .id(tabReset.inner[0] ?? 0)
             .sheet(item: $storeBindTarget) { app in
                 ManualSourceSheet(app: app, viewModel: viewModel)
             }
@@ -883,6 +895,7 @@ struct DirectDownloadView: View {
     @State private var showAddBookmark = false
     @State private var browsingBookmark: URLBookmark?
     @State private var pendingBookmark: URLBookmark?
+    @ObservedObject private var tabReset = TabResetCenter.shared
 
     private func stagedShareCopy(_ file: URL) -> URL {
         let fm = FileManager.default
@@ -1224,6 +1237,7 @@ struct DirectDownloadView: View {
                     }
                 }
             }
+            .id(tabReset.inner[2] ?? 0)
             .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.data, .archive]) { result in
                 guard case .success(let url) = result else { return }
                 let name = url.lastPathComponent
@@ -1532,6 +1546,7 @@ struct SettingsView: View {
     @AppStorage("kFileLevelUpdate") private var fileLevelUpdateEnabled = false
     @AppStorage("kUpdateCheckIncludesExternalLinks") private var updateCheckIncludesExternalLinks = true
     @ObservedObject private var cacheManager = CacheManager.shared
+    @ObservedObject private var tabReset = TabResetCenter.shared
     @AppStorage("kUpdateCheckSeconds") private var updateCheckSeconds = 28800
     @AppStorage("kUpdateCheckSeconds2") private var updateCheckSeconds2 = 28800
     @AppStorage("kSkipRefreshWithoutToken") private var skipRefreshWithoutToken = true
@@ -1615,6 +1630,7 @@ struct SettingsView: View {
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.visible, for: .navigationBar)
+            .id(tabReset.inner[3] ?? 0)
             .onAppear {
                 restoreTokenStatus()
                 cacheManager.refresh()
@@ -3352,4 +3368,11 @@ enum FileScope: Hashable {
     case latest
     case current
     case snapshots
+}
+
+@MainActor
+final class TabResetCenter: ObservableObject {
+    static let shared = TabResetCenter()
+    @Published var inner: [Int: Int] = [:]
+    private init() {}
 }

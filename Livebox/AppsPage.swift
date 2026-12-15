@@ -115,6 +115,7 @@ struct InstalledAppsView: View {
     @State private var manualTarget: LocalApp? = nil
     @State private var shareURL: URL? = nil
     @State private var didCheckUpdates = false
+    @ObservedObject private var tabReset = TabResetCenter.shared
     @State private var didScanSources = false
     @State private var isScanning = false
     @State private var showMultitaskGuide = false
@@ -266,6 +267,7 @@ struct InstalledAppsView: View {
                 searchRow
                 content
             }
+            .id(tabReset.inner[1] ?? 0)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {

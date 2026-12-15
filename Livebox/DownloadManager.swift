@@ -2375,6 +2375,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
                 let attributes = try? manager.attributesOfItem(atPath: finalURL.path)
                 let finishedSize = (attributes?[.size] as? NSNumber)?.int64Value ?? 0
                 self.recordDownload(url: sourceURL, fileName: finalName, state: .finished, bytes: finishedSize)
+                RepoLibraryStore.shared.resolvePendingBind(localURL: finalURL, remoteURL: sourceURL.absoluteString)
                 NotificationCenter.default.post(name: DownloadManager.downloadFinishedNotification,
                                                 object: finalURL,
                                                 userInfo: ["remote": sourceURL.absoluteString])

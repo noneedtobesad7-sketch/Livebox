@@ -1010,7 +1010,17 @@ final class GitHubSourceCenter: ObservableObject {
         discoveryDates[key] = Date()
 
         let needle = name.lowercased().replacingOccurrences(of: " ", with: "")
-        let queries = ["\(name) in:name", "\(name) ipa"]
+        var queries = ["\(name) in:name", "\(name) ipa"]
+        // Extra signals: the bundle ID itself (often present in the README) and the author
+        // segment of a reverse-DNS bundle ID (com.foo.bar -> "foo").
+        let bundleID = app.bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if bundleID.count >= 4, bundleID.contains(".") {
+            queries.insert("\"\(bundleID)\"", at: 0)
+            let segments = bundleID.split(separator: ".").map(String.init)
+            if segments.count >= 3 {
+                queries.append("user:\(segments[1]) \(name)")
+            }
+        }
         var sawRepo = false
         var sawRelease = false
         var fallback: GitHubSourceRef?

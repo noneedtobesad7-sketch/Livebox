@@ -126,12 +126,17 @@ enum RepoSearchError: LocalizedError {
 }
 
 enum GitHubRepoSearchClient {
-    static func search(term: String, tag: RepoTag?, sort: RepoSort, page: Int) async throws -> [GitHubRepoSummary] {
-        let trimmed = term.trimmingCharacters(in: .whitespacesAndNewlines)
-        var query = trimmed
-        if let tag {
-            query = query.isEmpty ? "topic:\(tag.topic)" : query + " topic:\(tag.topic)"
-        }
+    static func search(appName: String, repoName: String, author: String,
+                       tag: RepoTag?, sort: RepoSort, page: Int) async throws -> [GitHubRepoSummary] {
+        let appTerm = appName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let repoTerm = repoName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let authorTerm = author.trimmingCharacters(in: .whitespacesAndNewlines)
+        var parts: [String] = []
+        if !appTerm.isEmpty { parts.append("\(appTerm) in:name,description,readme") }
+        if !repoTerm.isEmpty { parts.append("\(repoTerm) in:name") }
+        if !authorTerm.isEmpty { parts.append("user:\(authorTerm)") }
+        if let tag { parts.append("topic:\(tag.topic)") }
+        let query = parts.joined(separator: " ")
         guard !query.isEmpty else { return [] }
 
         var comps = URLComponents(string: "https://api.github.com/search/repositories")!
@@ -192,6 +197,7 @@ final class RepoLibraryStore: ObservableObject {
     @Published private(set) var followed: [RepoRecord] = []
     @Published private(set) var mine: [RepoRecord] = []
     @Published private(set) var userTags: [String: [String]] = [:]
+    @Published private(set) var pendingBinds: [String: RepoRecord] = [:]
 
     private let fileURL: URL
 
@@ -246,10 +252,38 @@ final class RepoLibraryStore: ObservableObject {
         save()
     }
 
+    func addPendingBind(_ record: RepoRecord) {
+        pendingBinds[record.fullName] = record
+        save()
+    }
+
+    func removePendingBind(_ record: RepoRecord) {
+        pendingBinds.removeValue(forKey: record.fullName)
+        save()
+    }
+
+    /// After a download finishes: if the ipa comes from a repo with a pending "bind as a new
+    /// app" entry, bind it to the ipa's bundle ID and drop the pending entry.
+    func resolvePendingBind(localURL: URL, remoteURL: String) {
+        guard let match = pendingBinds.first(where: { _, repo in
+            guard let ref = repo.ref else { return false }
+            return remoteURL.contains("/\(ref.owner)/\(ref.repo)/")
+                || remoteURL.contains("\(ref.owner)/\(ref.repo)")
+        }) else { return }
+        guard let bundleID = IPAValidation.bundleIdentifier(in: localURL), !bundleID.isEmpty,
+              let ref = match.value.ref else { return }
+        GitHubProvenanceStore.shared.setRef(ref, state: .confirmed, confidence: .download, for: bundleID)
+        GitHubProvenanceStore.shared.setAppName(match.value.name, for: bundleID)
+        pendingBinds.removeValue(forKey: match.key)
+        save()
+        Logger.shared.log("RepoBind(pending): \(bundleID) -> \(match.value.fullName)")
+    }
+
     private struct Payload: Codable {
         var followed: [RepoRecord]
         var mine: [RepoRecord]
         var userTags: [String: [String]]?
+        var pendingBinds: [String: RepoRecord]?
     }
 
     private func load() {
@@ -258,10 +292,11 @@ final class RepoLibraryStore: ObservableObject {
         followed = payload.followed
         mine = payload.mine
         userTags = payload.userTags ?? [:]
+        pendingBinds = payload.pendingBinds ?? [:]
     }
 
     private func save() {
-        let payload = Payload(followed: followed, mine: mine, userTags: userTags)
+        let payload = Payload(followed: followed, mine: mine, userTags: userTags, pendingBinds: pendingBinds)
         guard let data = try? JSONEncoder().encode(payload) else { return }
         try? data.write(to: fileURL, options: .atomic)
     }
@@ -354,7 +389,9 @@ final class RepoIconResolver: ObservableObject {
 final class GitHubRepoBrowserModel: ObservableObject {
     enum ListMode { case search, library }
 
-    @Published var query = ""
+    @Published var appName = ""
+    @Published var repoName = ""
+    @Published var author = ""
     @Published var tag: RepoTag? = nil
     @Published var onlyIPA = false
     @Published var sort: RepoSort = .best
@@ -371,8 +408,9 @@ final class GitHubRepoBrowserModel: ObservableObject {
 
     func search(reset: Bool) async {
         guard listMode == .search else { return }
-        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !term.isEmpty || tag != nil else {
+        let hasText = !(appName + repoName + author)
+            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard hasText || tag != nil else {
             results = []
             hasMore = false
             return
@@ -382,7 +420,8 @@ final class GitHubRepoBrowserModel: ObservableObject {
         errorText = nil
         defer { loading = false }
         do {
-            var list = try await GitHubRepoSearchClient.search(term: term, tag: tag, sort: sort, page: page)
+            var list = try await GitHubRepoSearchClient.search(appName: appName, repoName: repoName,
+                                                              author: author, tag: tag, sort: sort, page: page)
             if onlyIPA {
                 list = await GitHubRepoSearchClient.withIPAOnly(list)
             }
@@ -420,6 +459,7 @@ struct GitHubRepoView: View {
     @ObservedObject private var library = RepoLibraryStore.shared
     @ObservedObject private var repoIcons = RepoIconResolver.shared
     @ObservedObject private var provenance = GitHubProvenanceStore.shared
+    @ObservedObject private var tabReset = TabResetCenter.shared
     @State private var detail: GitHubRepoSummary? = nil
     @State private var bindTarget: RepoRecord? = nil
     @State private var tagEditTarget: RepoRecord? = nil
@@ -446,7 +486,9 @@ struct GitHubRepoView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .id(tabReset.inner[4] ?? 0)
             }
+            .simultaneousGesture(TapGesture().onEnded { hideKeyboard() })
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.visible, for: .navigationBar)
             .toolbar {
@@ -478,9 +520,21 @@ struct GitHubRepoView: View {
                 RepoTagSheet(record: record)
             }
             .sheet(item: $bindTarget) { record in
-                BindRepoSheet(record: record, apps: downloadManager.installedApps) { app in
-                    if let ref = record.ref {
-                        confirmBinding(ref: ref, record: record, bundleID: app.bundleID)
+                BindRepoSheet(record: record,
+                              apps: downloadManager.installedApps.filter {
+                                  GitHubProvenanceStore.shared.confirmedSource(for: $0.bundleID) == nil
+                              }) { app in
+                    if let app {
+                        if let ref = record.ref {
+                            confirmBinding(ref: ref, record: record, bundleID: app.bundleID)
+                        }
+                    } else {
+                        library.addPendingBind(record)
+                        NotificationManager.shared.show(
+                            title: L10n.t("已记录", "Saved"),
+                            message: L10n.t("下载或安装这个仓库的 ipa 后会自动绑定为新 App。",
+                                            "The repo binds as a new app once its ipa is downloaded or installed."),
+                            type: .info)
                     }
                     bindTarget = nil
                 }
@@ -490,18 +544,39 @@ struct GitHubRepoView: View {
 
     private var searchCard: some View {
         HStack(alignment: .top, spacing: 10) {
-            TextField(L10n.t("搜索应用名 / 仓库名 / 作者", "Search app, repo or author"), text: $model.query)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .submitLabel(.search)
-                .padding(.vertical, 14)
-                .onSubmit { Task { await model.startSearch() } }
+            VStack(spacing: 8) {
+                TextField(L10n.t("搜索应用名", "Search app name"), text: $model.appName)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.search)
+                    .padding(.vertical, 6)
+                    .onSubmit { hideKeyboard(); Task { await model.startSearch() } }
+                TextField(L10n.t("仓库名", "Repo name"), text: $model.repoName)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.search)
+                    .padding(.vertical, 6)
+                    .onSubmit { hideKeyboard(); Task { await model.startSearch() } }
+                TextField(L10n.t("作者", "Author"), text: $model.author)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.search)
+                    .padding(.vertical, 6)
+                    .onSubmit { hideKeyboard(); Task { await model.startSearch() } }
+                Button(L10n.t("搜索", "Search")) {
+                    hideKeyboard()
+                    Task { await model.startSearch() }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
 
             VStack(spacing: 8) {
                 Menu {
                     Button {
                         model.tag = nil
-                        if model.listMode == .search, !model.query.isEmpty {
+                        if model.listMode == .search, !(model.appName + model.repoName + model.author).isEmpty {
                             Task { await model.search(reset: true) }
                         }
                     } label: {
@@ -539,7 +614,7 @@ struct GitHubRepoView: View {
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(Color(uiColor: .tertiarySystemBackground)))
                 .onChange(of: model.onlyIPA) { _ in
-                    if model.listMode == .search, !model.query.isEmpty || model.tag != nil {
+                    if model.listMode == .search {
                         Task { await model.search(reset: true) }
                     }
                 }
@@ -676,7 +751,15 @@ struct GitHubRepoView: View {
                             repoRow(repo.record)
                         }
                         .buttonStyle(.plain)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(Color(uiColor: .secondarySystemBackground)))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .listRowInsets(EdgeInsets())
                         .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                     }
                     if model.hasMore {
                         Button {
@@ -697,6 +780,7 @@ struct GitHubRepoView: View {
                     }
                 }
                 .listStyle(.plain)
+                .scrollDismissesKeyboard(.immediately)
                 .refreshable { await model.search(reset: true) }
             }
         }
@@ -725,7 +809,15 @@ struct GitHubRepoView: View {
                             repoRow(record)
                         }
                         .buttonStyle(.plain)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(Color(uiColor: .secondarySystemBackground)))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .listRowInsets(EdgeInsets())
                         .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                         .swipeActions(edge: .leading, allowsFullSwipe: false) {
                             if isBound(record) {
                                 Button(role: .destructive) {
@@ -770,6 +862,7 @@ struct GitHubRepoView: View {
                     }
                 }
                 .listStyle(.plain)
+                .scrollDismissesKeyboard(.immediately)
             }
         }
     }
@@ -792,20 +885,14 @@ struct GitHubRepoView: View {
         Logger.shared.log("RepoUnbind: \(record.fullName)")
     }
 
+    private func hideKeyboard() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
+                                        to: nil, from: nil, for: nil)
+    }
+
     private func bind(_ record: RepoRecord) {
-        guard let ref = record.ref else { return }
-        if let existing = GitHubProvenanceStore.shared.sources.first(where: { $0.value.ref == ref })?.key {
-            confirmBinding(ref: ref, record: record, bundleID: existing)
-            return
-        }
-        let matches = downloadManager.installedApps.filter {
-            $0.name.caseInsensitiveCompare(record.name) == .orderedSame
-        }
-        if matches.count == 1, let app = matches.first {
-            confirmBinding(ref: ref, record: record, bundleID: app.bundleID)
-        } else {
-            bindTarget = record
-        }
+        guard record.ref != nil else { return }
+        bindTarget = record
     }
 
     private func confirmBinding(ref: GitHubSourceRef, record: RepoRecord, bundleID: String) {
@@ -885,6 +972,7 @@ struct RepoDetailView: View {
     @State private var errorText: String? = nil
     @State private var showAllReleases = false
     @State private var previewImages: [String] = []
+    @State private var readmeText: String = ""
 
     private var record: RepoRecord { repo.record }
     private var shownReleases: [GitHubRelease] {
@@ -899,6 +987,9 @@ struct RepoDetailView: View {
                     introCard
                     if !previewImages.isEmpty {
                         previewRow
+                    }
+                    if !readmeText.isEmpty {
+                        readmeCard
                     }
                     if loading {
                         ProgressView().frame(maxWidth: .infinity).padding(.top, 20)
@@ -1033,6 +1124,22 @@ struct RepoDetailView: View {
         .padding(.horizontal)
     }
 
+    private var readmeCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(L10n.t("说明", "Description")).font(.headline)
+            ScrollView {
+                TranslatableText(original: readmeText, textFont: .footnote)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: 280)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .fill(Color(uiColor: .tertiarySystemBackground)))
+        .padding(.horizontal)
+    }
+
     private var previewRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
@@ -1082,6 +1189,22 @@ struct RepoDetailView: View {
             if unique.count >= 3 { break }
         }
         previewImages = unique
+        readmeText = Self.cleanMarkdown(text)
+    }
+
+    /// Turn raw README markdown into readable plain text for the in-app description box.
+    static func cleanMarkdown(_ text: String) -> String {
+        var s = text
+        s = s.replacingOccurrences(of: #"!\[[^\]]*\]\([^)]+\)"#, with: "", options: .regularExpression)
+        s = s.replacingOccurrences(of: #"<img[^>]*>"#, with: "", options: [.regularExpression, .caseInsensitive])
+        s = s.replacingOccurrences(of: #"\[([^\]]+)\]\([^)]+\)"#, with: "$1", options: .regularExpression)
+        s = s.replacingOccurrences(of: #"(?m)^\s{0,3}#{1,6}\s*"#, with: "", options: .regularExpression)
+        s = s.replacingOccurrences(of: #"`{1,3}"#, with: "", options: .regularExpression)
+        s = s.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "__", with: "")
+        s = s.replacingOccurrences(of: "> ", with: "")
+        s = s.replacingOccurrences(of: "\n\n\n", with: "\n\n")
+        if s.count > 5000 { s = String(s.prefix(5000)) + "…" }
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func resolveImage(_ raw: String, ref: GitHubSourceRef) -> String? {
@@ -1210,24 +1333,37 @@ struct RepoDetailView: View {
 struct BindRepoSheet: View {
     let record: RepoRecord
     let apps: [LocalApp]
-    var onPick: (LocalApp) -> Void
+    var onPick: (LocalApp?) -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             List {
-                if apps.isEmpty {
-                    Text(L10n.t("没有已安装的 App", "No installed apps"))
-                        .foregroundColor(.secondary)
-                }
-                ForEach(apps) { app in
+                Section {
                     Button {
-                        onPick(app)
+                        onPick(nil)
                         dismiss()
                     } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(app.name)
-                            Text(app.bundleID).font(.caption).foregroundColor(.secondary)
+                        Label(L10n.t("绑定为新 App", "Bind as a new app"), systemImage: "plus.circle")
+                    }
+                } footer: {
+                    Text(L10n.t("新 App 会在下载/安装这个仓库的 ipa 后自动绑定。",
+                                "The new binding is created once this repo's ipa is downloaded or installed."))
+                }
+                Section(L10n.t("未绑定的已安装 App", "Installed apps without a binding")) {
+                    if apps.isEmpty {
+                        Text(L10n.t("没有未绑定的已安装 App", "No unbound installed apps"))
+                            .foregroundColor(.secondary)
+                    }
+                    ForEach(apps) { app in
+                        Button {
+                            onPick(app)
+                            dismiss()
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(app.name)
+                                Text(app.bundleID).font(.caption).foregroundColor(.secondary)
+                            }
                         }
                     }
                 }
@@ -1242,7 +1378,6 @@ struct BindRepoSheet: View {
         }
     }
 }
-
 
 struct RepoTagSheet: View {
     let record: RepoRecord

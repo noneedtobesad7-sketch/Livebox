@@ -301,11 +301,17 @@ struct FaviconView: View {
 
     private func load() async {
         guard let host = URL(string: urlString)?.host, !host.isEmpty else { return }
-        let candidates = [
-            "https://www.google.com/s2/favicons?sz=64&domain=\(host)",
-            "https://icons.duckduckgo.com/ip3/\(host).ico",
-            "https://\(host)/favicon.ico"
-        ]
+        // Try the site's own icon first (subdomains like dl.example.com often have none, so
+        // also try the parent domain), then the favicon services.
+        var candidates: [String] = ["https://\(host)/favicon.ico"]
+        let labels = host.split(separator: ".").map(String.init)
+        if labels.count >= 3 {
+            let parent = labels.suffix(2).joined(separator: ".")
+            candidates.append("https://\(parent)/favicon.ico")
+            candidates.append("https://icons.duckduckgo.com/ip3/\(parent).ico")
+        }
+        candidates.append("https://icons.duckduckgo.com/ip3/\(host).ico")
+        candidates.append("https://www.google.com/s2/favicons?sz=64&domain=\(host)")
         for candidate in candidates {
             guard let url = URL(string: candidate) else { continue }
             if let cached = RemoteImageCache.shared.image(for: url) {
