@@ -98,7 +98,7 @@ Livebox 自己是跑在 LiveContainer 里的 guest，界面与安装交接都按
 - **IPA 源**：管理源（源文件 / 我的绑定 / 我的外链）、源排序方式、两组刷新频率、自动刷新、刷新包含预发行版 / 外链
 - **应用**：检查更新包含预发行版、备份与快照设置
 - **Livebox 运行状态**：多任务启动状态；**实验性文件级安装更新**开关（多任务启用时不可打开）
-- **缓存**：显示当前缓存大小并可清理（图标、翻译、网页请求缓存）
+- **缓存**：显示当前缓存大小并可清理（图标、翻译、网页请求、来源扫描/Release 缓存、WebView 缓存、临时目录；下载/备份/日志不动）
 - **数据还原**：导出 / 导入源文件、我的绑定、我的外链（JSON）
 - **日志**：开关、当前占用、查看、导出、清空
 - **关于**：检查自己更新、一键重置 Livebox（清空源/绑定/外链/token/目录与设置；保留已下载 ipa、备份与快照）
@@ -279,5 +279,5 @@ LC 打补丁并安装                 → 回到 Livebox
 - 基于 [Lolendor/LBox](https://github.com/Lolendor/LBox)，MIT License（见 [LICENSE](./LICENSE)）
 - 运行宿主：[LiveContainer](https://github.com/LiveContainer/LiveContainer)
 - 解压：[ZIPFoundation](https://github.com/weichsel/ZIPFoundation)
-- 图标：作者自绘
+- 图标：I.R.I.S
 - 应用内「设置 › 开源许可」可查看以上许可说明

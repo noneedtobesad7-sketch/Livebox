@@ -970,7 +970,7 @@ struct GitHubRepoView: View {
                 Label("\(record.stars)", systemImage: "star")
                     .font(.caption2)
                     .foregroundColor(.secondary)
-                if provenance.sources.values.contains(where: { $0.ref == record.ref }) {
+                if isBound(record) {
                     Text(L10n.t("已绑定", "Bound")).font(.caption2).foregroundColor(.green)
                 }
             }

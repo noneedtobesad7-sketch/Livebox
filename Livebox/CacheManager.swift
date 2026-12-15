@@ -1,8 +1,10 @@
 import Combine
 import Foundation
+import WebKit
 
 /// Sizes and clears the caches Livebox can rebuild: extracted app icons, repo icon URLs,
-/// translation results, web/URLSession cache and temp working folders.
+/// source-scan results, release lists, translation results, web/URLSession caches, temp working
+/// folders and Library/Caches. Downloads, backups, logs and settings are never touched.
 @MainActor
 final class CacheManager: ObservableObject {
     static let shared = CacheManager()
@@ -12,12 +14,16 @@ final class CacheManager: ObservableObject {
     private var support: URL {
         fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
     }
+    private var cachesDirectory: URL {
+        fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+    }
 
     func refresh() {
         var total: Int64 = 0
         total += directorySize(support.appendingPathComponent("bound_icons", isDirectory: true))
         total += fileSize(TranslationCache.shared.cacheFileURL)
-        total += Int64(URLCache.shared.currentDiskUsage) + Int64(URLCache.shared.currentMemoryUsage)
+        total += directorySize(cachesDirectory)
+        total += Int64(URLCache.shared.currentMemoryUsage)
         for item in tempCandidates() {
             total += directorySize(item)
         }
@@ -31,13 +37,36 @@ final class CacheManager: ObservableObject {
         URLCache.shared.removeAllCachedResponses()
         RemoteImageCache.shared.removeAll()
         RepoIconResolver.shared.clear()
+        // WebView disk/memory cache only: cookies and local storage stay, so the browser stays
+        // logged in.
+        WKWebsiteDataStore.default().removeData(ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache],
+                                                modifiedSince: .distantPast) {}
+        for item in remainingCacheItems() {
+            try? fm.removeItem(at: item)
+        }
+        GitHubSourceCenter.shared.clearDiskCaches()
         UserDefaults.standard.removeObject(forKey: "kSourceIconCacheV1")
         UserDefaults.standard.removeObject(forKey: "kSourceIconProbeCacheV1")
+        // Throttle timestamps: clearing them only means the next launch checks/syncs again.
+        for key in ["kLastSelfUpdateCheck", "kSourceLastFetchDate", "kBoundFeedLastSync"] {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
         for item in tempCandidates() {
             try? fm.removeItem(at: item)
         }
         Logger.shared.log("Cache cleared: \(before) bytes")
         refresh()
+    }
+
+    /// Children of Library/Caches we can remove ourselves; URLCache and WebKit use their own APIs.
+    private func remainingCacheItems() -> [URL] {
+        guard let items = try? fm.contentsOfDirectory(at: cachesDirectory, includingPropertiesForKeys: nil) else {
+            return []
+        }
+        return items.filter {
+            let name = $0.lastPathComponent.lowercased()
+            return !name.contains("nsurlcache") && !name.contains("webkit") && !name.hasPrefix("com.apple")
+        }
     }
 
     private func tempCandidates() -> [URL] {

@@ -98,7 +98,7 @@ Livebox itself is a guest running inside LiveContainer, so the UI and the instal
 - **IPA sources**: manage sources (files / bindings / external links), source sort, two refresh intervals, automatic refresh, include pre-releases / external links
 - **App**: include pre-releases in update checks, backup and snapshot settings
 - **Livebox status**: multitask status; **Experimental file-level install & update** switch (cannot be enabled while multitask is on)
-- **Cache**: shows the current cache size and clears it (icons, translations, web cache)
+- **Cache**: shows the current cache size and clears it (icons, translations, web/URL requests, source-scan/release results, WebView cache, temp folders; downloads, backups and logs are untouched)
 - **Data restore**: export / import sources, bindings and external links (JSON)
 - **Logs**: toggle, size, view, export, clear
 - **About**: check for self-updates, one-tap reset (clears sources, bindings, external links, token, folders and settings; keeps downloaded ipas, backups and snapshots)
@@ -279,5 +279,5 @@ change code → push → Actions "Unsigned Build (Artifact)" → download Livebo
 - Based on [Lolendor/LBox](https://github.com/Lolendor/LBox), MIT License (see [LICENSE](./LICENSE))
 - Host: [LiveContainer](https://github.com/LiveContainer/LiveContainer)
 - Unzip: [ZIPFoundation](https://github.com/weichsel/ZIPFoundation)
-- Icon: drawn by the author
+- Icon: I.R.I.S
 - In-app "Settings › Open-source licenses" shows the same notices

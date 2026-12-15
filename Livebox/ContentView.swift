@@ -515,15 +515,6 @@ struct StoreView: View {
                 }
             }
 
-            .refreshable {
-                await viewModel.fetchAllRepos()
-                // A raw re-fetch of the bound feed used to surface duplicate entries from an old
-                // feed file; rebuild it from the bindings so the list always stays unique.
-                await BoundSourceFeed.sync(viewModel: viewModel,
-                                           installedApps: downloadManager.installedApps,
-                                           force: true)
-                SourceRefresh.markFetched()
-            }
             .id(tabReset.inner[0] ?? 0)
             .sheet(item: $storeBindTarget) { app in
                 ManualSourceSheet(app: app, viewModel: viewModel)
@@ -557,7 +548,9 @@ struct StoreView: View {
                 }
                 
                 ForEach(shownApps) { app in
-                    NavigationLink(destination: AppDetailView(app: app, viewModel: viewModel)) {
+                    Button {
+                        storeDetailTarget = app
+                    } label: {
                         AppListRow(app: app)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 12)
@@ -570,30 +563,23 @@ struct StoreView: View {
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
                     }
+                    .buttonStyle(.plain)
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
-                    .swipeActions(edge: .leading, allowsFullSwipe: false) {
-                        Button {
-                            bindFromStore(app)
-                        } label: {
-                            Label(L10n.t("绑定", "Bind"), systemImage: "link")
-                        }
-                        .tint(.accentColor)
-                    }
-                    .simultaneousGesture(
-                        DragGesture(minimumDistance: 30)
-                            .onEnded { value in
-                                if value.translation.width < -60,
-                                   abs(value.translation.height) < abs(value.translation.width) {
-                                    storeDetailTarget = app
-                                }
-                            }
-                    )
                 }
             }
             .listStyle(.plain)
             .contentMargins(.bottom, 96, for: .scrollContent)
+            .refreshable {
+                await viewModel.fetchAllRepos()
+                // A raw re-fetch of the bound feed used to surface duplicate entries from an old
+                // feed file; rebuild it from the bindings so the list always stays unique.
+                await BoundSourceFeed.sync(viewModel: viewModel,
+                                           installedApps: downloadManager.installedApps,
+                                           force: true)
+                SourceRefresh.markFetched()
+            }
     }
 }
 

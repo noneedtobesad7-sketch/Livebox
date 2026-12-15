@@ -1232,7 +1232,8 @@ class AppStoreViewModel: ObservableObject {
             // A failed local file read must not disable the source: it would vanish from the store
             // entirely (getEnabledLeafRepos filters disabled nodes) until the user turns it back on.
             var failed = repo
-            if !url.isFileURL { failed.isEnabled = false }
+            // Keep the source enabled: disabling it made it vanish from the store (and its
+            // switch turned off in Manage sources) after a single failed fetch.
             failed.fetchStatus = .error(error.localizedDescription)
             updateNode(failed)
         }

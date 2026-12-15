@@ -653,6 +653,14 @@ final class GitHubSourceCenter: ObservableObject {
         discoveryDates.removeAll()
     }
 
+    /// Drops rebuildable caches (release lists, discovery results) for Settings › Cache.
+    func clearDiskCaches() {
+        releaseCache.removeAll()
+        discoveryCache.removeAll()
+        discoveryDates.removeAll()
+        UserDefaults.standard.removeObject(forKey: discoveryCacheKey)
+    }
+
     /// Drops every cached result; used by a full reset.
     func resetAll() {
         updates = [:]
