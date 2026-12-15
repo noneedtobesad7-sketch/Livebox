@@ -198,6 +198,7 @@ final class RepoLibraryStore: ObservableObject {
     @Published private(set) var mine: [RepoRecord] = []
     @Published private(set) var userTags: [String: [String]] = [:]
     @Published private(set) var pendingBinds: [String: RepoRecord] = [:]
+    @Published private(set) var pendingAssets: [String: String] = [:]
 
     private let fileURL: URL
 
@@ -257,6 +258,31 @@ final class RepoLibraryStore: ObservableObject {
         save()
     }
 
+    /// Latest .ipa asset of a pending repo binding, so the app list can offer Download before the
+    /// app is installed.
+    func pendingAssetURL(forFullName fullName: String) -> String? {
+        pendingAssets[fullName]
+    }
+
+    func resolvePendingAsset(_ record: RepoRecord) async {
+        guard let ref = record.ref else { return }
+        let token = UserDefaults.standard.string(forKey: "kGitHubToken")
+        guard let releases = try? await GitHubAPI.fetchReleases(ref, token: token) else { return }
+        let usable = releases.filter { !$0.draft }
+        var best: (GitHubRelease, GitHubRelease.Asset)?
+        for release in usable {
+            guard let asset = release.assets.first(where: { $0.name.lowercased().hasSuffix(".ipa") }) else { continue }
+            if best == nil || VersionText.isNewer(release.version, than: best!.0.version) {
+                best = (release, asset)
+            }
+        }
+        guard let picked = best else { return }
+        if pendingBinds[record.fullName] != nil {
+            pendingAssets[record.fullName] = picked.1.browserDownloadURL
+            save()
+        }
+    }
+
     func removePendingBind(_ record: RepoRecord) {
         pendingBinds.removeValue(forKey: record.fullName)
         save()
@@ -275,6 +301,7 @@ final class RepoLibraryStore: ObservableObject {
         GitHubProvenanceStore.shared.setRef(ref, state: .confirmed, confidence: .download, for: bundleID)
         GitHubProvenanceStore.shared.setAppName(match.value.name, for: bundleID)
         pendingBinds.removeValue(forKey: match.key)
+        pendingAssets.removeValue(forKey: match.key)
         save()
         Logger.shared.log("RepoBind(pending): \(bundleID) -> \(match.value.fullName)")
     }
@@ -284,6 +311,7 @@ final class RepoLibraryStore: ObservableObject {
         var mine: [RepoRecord]
         var userTags: [String: [String]]?
         var pendingBinds: [String: RepoRecord]?
+        var pendingAssets: [String: String]?
     }
 
     private func load() {
@@ -293,10 +321,12 @@ final class RepoLibraryStore: ObservableObject {
         mine = payload.mine
         userTags = payload.userTags ?? [:]
         pendingBinds = payload.pendingBinds ?? [:]
+        pendingAssets = payload.pendingAssets ?? [:]
     }
 
     private func save() {
-        let payload = Payload(followed: followed, mine: mine, userTags: userTags, pendingBinds: pendingBinds)
+        let payload = Payload(followed: followed, mine: mine, userTags: userTags,
+                              pendingBinds: pendingBinds, pendingAssets: pendingAssets)
         guard let data = try? JSONEncoder().encode(payload) else { return }
         try? data.write(to: fileURL, options: .atomic)
     }
@@ -530,6 +560,7 @@ struct GitHubRepoView: View {
                         }
                     } else {
                         library.addPendingBind(record)
+                        Task { await library.resolvePendingAsset(record) }
                         NotificationManager.shared.show(
                             title: L10n.t("已记录", "Saved"),
                             message: L10n.t("下载或安装这个仓库的 ipa 后会自动绑定为新 App。",
@@ -545,7 +576,7 @@ struct GitHubRepoView: View {
     private var searchCard: some View {
         HStack(alignment: .top, spacing: 10) {
             VStack(spacing: 8) {
-                TextField(L10n.t("搜索应用名", "Search app name"), text: $model.appName)
+                TextField(L10n.t("应用名", "App name"), text: $model.appName)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .submitLabel(.search)
@@ -592,7 +623,7 @@ struct GitHubRepoView: View {
                     }
                 } label: {
                     HStack(spacing: 4) {
-                        Text(model.tag?.title ?? L10n.t("标签", "Tag"))
+                        Text(model.tag?.title ?? L10n.t("全部标签", "All tags"))
                             .font(.subheadline)
                         Image(systemName: "chevron.down")
                             .font(.caption2)
@@ -1195,15 +1226,39 @@ struct RepoDetailView: View {
     /// Turn raw README markdown into readable plain text for the in-app description box.
     static func cleanMarkdown(_ text: String) -> String {
         var s = text
+        // script/style/comments out
+        s = s.replacingOccurrences(of: #"(?is)<(script|style)[^>]*>.*?</\1>"#, with: "", options: .regularExpression)
+        s = s.replacingOccurrences(of: #"(?s)<!--.*?-->"#, with: "", options: .regularExpression)
+        // block-level HTML becomes line breaks
+        s = s.replacingOccurrences(of: #"(?i)<br\s*/?>"#, with: "\n", options: .regularExpression)
+        s = s.replacingOccurrences(of: #"(?i)</(p|div|h[1-6]|li|tr|ul|ol|table)>"#, with: "\n", options: .regularExpression)
+        s = s.replacingOccurrences(of: #"(?i)<(p|div|h[1-6]|li|tr|ul|ol|table)[^>]*>"#, with: "", options: .regularExpression)
+        // images: markdown and HTML
         s = s.replacingOccurrences(of: #"!\[[^\]]*\]\([^)]+\)"#, with: "", options: .regularExpression)
-        s = s.replacingOccurrences(of: #"<img[^>]*>"#, with: "", options: [.regularExpression, .caseInsensitive])
+        s = s.replacingOccurrences(of: #"(?i)<img[^>]*>"#, with: "", options: .regularExpression)
+        // markdown links keep their text
         s = s.replacingOccurrences(of: #"\[([^\]]+)\]\([^)]+\)"#, with: "$1", options: .regularExpression)
+        // HTML links: keep inner text, drop the tag
+        s = s.replacingOccurrences(of: #"(?i)</?a[^>]*>"#, with: "", options: .regularExpression)
+        // any remaining tag
+        s = s.replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
+        // HTML entities
+        let entities: [(String, String)] = [
+            ("&nbsp;", " "), ("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""),
+            ("&#39;", "'"), ("&apos;", "'"), ("&mdash;", "—"), ("&ndash;", "–"),
+            ("&hellip;", "…"), ("&middot;", "·"), ("&copy;", "©"), ("&trade;", "™"),
+            ("&times;", "×"), ("&bull;", "•")
+        ]
+        for (from, to) in entities { s = s.replacingOccurrences(of: from, with: to) }
+        // markdown decorations
         s = s.replacingOccurrences(of: #"(?m)^\s{0,3}#{1,6}\s*"#, with: "", options: .regularExpression)
         s = s.replacingOccurrences(of: #"`{1,3}"#, with: "", options: .regularExpression)
         s = s.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "__", with: "")
-        s = s.replacingOccurrences(of: "> ", with: "")
-        s = s.replacingOccurrences(of: "\n\n\n", with: "\n\n")
-        if s.count > 5000 { s = String(s.prefix(5000)) + "…" }
+        s = s.replacingOccurrences(of: #"(?m)^\s*>\s?"#, with: "", options: .regularExpression)
+        // tidy whitespace
+        s = s.replacingOccurrences(of: #"[ \t]+"#, with: " ", options: .regularExpression)
+        s = s.replacingOccurrences(of: #"\n\s*\n\s*\n+"#, with: "\n\n", options: .regularExpression)
+        if s.count > 6000 { s = String(s.prefix(6000)) + "…" }
         return s.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 

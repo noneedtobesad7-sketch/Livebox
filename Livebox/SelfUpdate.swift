@@ -7,6 +7,7 @@ struct SelfUpdateInfo {
     let publishedAt: Date?
     let pageURL: URL
     let assetName: String?
+    let notes: String?
 }
 
 /// Checks the app's own GitHub releases. Livebox lives inside LiveContainer, so the only sensible
@@ -34,7 +35,8 @@ enum SelfUpdateChecker {
         return SelfUpdateInfo(version: newest.version,
                               publishedAt: newest.publishedDate,
                               pageURL: page,
-                              assetName: asset.name)
+                              assetName: asset.name,
+                              notes: newest.body)
     }
 }
 
@@ -65,13 +67,9 @@ final class SelfUpdateCenter: ObservableObject {
     func check(manual: Bool) async {
         guard !isChecking else { return }
         if !manual {
+            // Check once on every launch (no time-based throttle any more).
             guard !didAutoCheck else { return }
             didAutoCheck = true
-            if let last = UserDefaults.standard.object(forKey: lastCheckKey) as? Date,
-               Date().timeIntervalSince(last) < 6 * 3600 {
-                Logger.shared.log("SelfUpdate: skipped (checked within 6h)")
-                return
-            }
         }
         isChecking = true
         defer { isChecking = false }

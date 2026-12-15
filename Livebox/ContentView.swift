@@ -255,8 +255,17 @@ struct ContentView: View {
             } else {
                 date = "-"
             }
-            return L10n.t("当前 \(current) → \(info.version)（发布于 \(date)）。请在 LiveContainer 里更新 Livebox：点击「打开下载页」下载新版本并了解版本改动。",
-                          "Livebox \(info.version) is available (\(current) → \(info.version), released \(date)). Update it in LiveContainer: tap “Open releases page” to download the new build and see what changed.")
+            var message = L10n.t("当前 \(current) → \(info.version)（发布于 \(date)）。请在 LiveContainer 里更新 Livebox：点击「打开下载页」下载新版本。",
+                                 "Livebox \(info.version) is available (\(current) → \(info.version), released \(date)). Update it in LiveContainer: tap “Open releases page” to download the new build.")
+            if let notes = info.notes?.trimmingCharacters(in: .whitespacesAndNewlines), !notes.isEmpty {
+                let cleaned = notes
+                    .replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
+                    .replacingOccurrences(of: "**", with: "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let clipped = cleaned.count > 1200 ? String(cleaned.prefix(1200)) + "…" : cleaned
+                message += L10n.t("\n\n本次更新：\n", "\n\nWhat's new:\n") + clipped
+            }
+            return message
         case .latest(let current)?:
             return L10n.t("当前 \(current)，没有发现新版本。", "You are on \(current); no newer release was found.")
         case .failed(let reason)?:
@@ -296,10 +305,6 @@ struct ContentView: View {
            SourceRefresh.shouldRefresh(interval: TimeInterval(storeRefreshSeconds)) {
             SourceRefresh.markFetched()
             await viewModel.fetchAllRepos()
-            if UserDefaults.standard.object(forKey: "kRefreshIncludesExternalLinks") as? Bool ?? true {
-                await ExternalLinkChecker.refreshAll(installedApps: downloadManager.installedApps)
-                await ExternalSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps)
-            }
         }
 
         // GitHub release checks: their own switch and interval (应用更新 › 自动检查更新).
@@ -517,8 +522,6 @@ struct StoreView: View {
                 await BoundSourceFeed.sync(viewModel: viewModel,
                                            installedApps: downloadManager.installedApps,
                                            force: true)
-                await ExternalLinkChecker.refreshAll(installedApps: downloadManager.installedApps)
-                await ExternalSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps)
                 SourceRefresh.markFetched()
             }
             .id(tabReset.inner[0] ?? 0)
@@ -1544,10 +1547,8 @@ struct FileRow: View {
 struct SettingsView: View {
     @AppStorage("kSourceRefreshDays") private var sourceRefreshDays: Int = 1
     @AppStorage("kBoundFeedRefreshDays") private var boundFeedRefreshDays: Int = 1
-    @AppStorage("kRefreshIncludesExternalLinks") private var refreshIncludesExternalLinks = true
     @AppStorage("kStoreIncludePrereleases") private var storeIncludePrereleases = true
     @AppStorage("kFileLevelUpdate") private var fileLevelUpdateEnabled = false
-    @AppStorage("kUpdateCheckIncludesExternalLinks") private var updateCheckIncludesExternalLinks = true
     @ObservedObject private var cacheManager = CacheManager.shared
     @ObservedObject private var tabReset = TabResetCenter.shared
     @AppStorage("kUpdateCheckSeconds") private var updateCheckSeconds = 28800
@@ -1700,7 +1701,7 @@ struct SettingsView: View {
             } message: { Text("Some repositories are disabled. Which would you like to copy?") }
             
             .sheet(item: $restoreImportKind) { kind in
-                RestoreImportSheet(kind: kind, viewModel: viewModel, center: github, links: ExternalLinkStore.shared)
+                RestoreImportSheet(kind: kind, viewModel: viewModel, center: github, bookmarkStore: URLBookmarkStore.shared)
             }
             .sheet(isPresented: $showShareFile) {
                 if let url = shareFileURL { ShareSheet(activityItems: [url]) }
@@ -1816,10 +1817,6 @@ struct SettingsView: View {
             Text(L10n.t("商店刷新与「我的绑定」feed 是否收录预发行版；应用页的检查更新仍由「应用」区开关控制。",
                         "Whether the store refresh and the bound feed include pre-releases; the app update check is still controlled by the App section."))
                 .font(.caption).foregroundColor(.secondary)
-            Toggle(L10n.t("刷新包含外链", "Include external links when refreshing"), isOn: $refreshIncludesExternalLinks)
-            Text(L10n.t("商店自动刷新时，顺带把所有启用中的外链检查一遍。",
-                        "During an automatic store refresh, also check every active external link."))
-                .font(.caption).foregroundColor(.secondary)
             Toggle(L10n.t("同一 App 多来源时分开显示", "List the same app from different sources separately"),
                    isOn: $viewModel.strictGrouping)
             if viewModel.strictGrouping {
@@ -1847,10 +1844,6 @@ struct SettingsView: View {
                    isOn: $includePrereleases)
             Text(L10n.t("关闭后，只有预发行版的 App 不会出现在商店「我的绑定」里，也不会提示更新。",
                         "When off, apps that only have pre-releases disappear from the bound source and get no updates."))
-                .font(.caption).foregroundColor(.secondary)
-            Toggle(L10n.t("检查更新包含外链", "Include external links in update checks"), isOn: $updateCheckIncludesExternalLinks)
-            Text(L10n.t("自动检查更新时，顺带检查外链；手动「刷新外链」不受此开关限制。",
-                        "Automatic update checks also check external links; the manual Refresh links always checks all."))
                 .font(.caption).foregroundColor(.secondary)
 
             Toggle(L10n.t("保留最新下载 ipa", "Keep the newest downloaded .ipa"),
@@ -2119,7 +2112,7 @@ struct SettingsView: View {
                                 showBindingsExported = true
                             }
                         case .links:
-                            UIPasteboard.general.string = ExternalLinkStore.shared.exportJSON()
+                            UIPasteboard.general.string = URLBookmarkStore.shared.exportJSON()
                             NotificationManager.shared.show(
                                 title: L10n.t("已复制", "Copied"),
                                 message: L10n.t("外链已复制为 JSON", "External links copied as JSON"),
@@ -2162,7 +2155,7 @@ struct SettingsView: View {
         switch kind {
         case .sources: return viewModel.exportReposJSON()
         case .bindings: return github.exportBindingsJSON()
-        case .links: return ExternalLinkStore.shared.exportJSON()
+        case .links: return URLBookmarkStore.shared.exportJSON()
         }
     }
 
@@ -2348,7 +2341,7 @@ private struct SourceGroupHeader: View {
 
 struct RepoManagementView: View {
     @ObservedObject var viewModel: AppStoreViewModel; let parentID: String?
-    @ObservedObject private var externalLinks = ExternalLinkStore.shared
+    @ObservedObject private var bookmarkStore = URLBookmarkStore.shared
     @ObservedObject private var provenance = GitHubProvenanceStore.shared
     @EnvironmentObject private var dm: DownloadManager
     @State private var showAdd = false; @State private var showCopyAlert = false; @State private var pendingCopyRepo: SavedRepo? = nil; @State private var copyMode: CopyMode = .json
@@ -2387,10 +2380,8 @@ struct RepoManagementView: View {
             .map { BoundItem(id: $0.key, bound: $0.value) }
     }
 
-    private var allExternalLinks: [ExternalLink] {
-        externalLinks.links.values.sorted {
-            $0.appName.localizedCaseInsensitiveCompare($1.appName) == .orderedAscending
-        }
+    private var allBookmarks: [URLBookmark] {
+        bookmarkStore.bookmarks.sorted { $0.date > $1.date }
     }
 
     /// Sources without a repository-level icon (apps.altstore.io) still have app icons; use the
@@ -2480,34 +2471,21 @@ struct RepoManagementView: View {
     }
 
     @ViewBuilder
-    private func externalRow(_ link: ExternalLink) -> some View {
+    private func bookmarkRow(_ bookmark: URLBookmark) -> some View {
         HStack(spacing: 10) {
-            FaviconView(urlString: link.url)
+            FaviconView(urlString: bookmark.urlString)
                 .frame(width: 28, height: 28)
                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
-                Text(link.url)
-                    .foregroundColor(link.state == .ignored ? .secondary : .primary)
+                Text(bookmark.title)
                     .lineLimit(1)
-                Text(installedName(link.bundleID) ?? link.appName)
+                Text(bookmark.urlString)
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Spacer(minLength: 8)
-            Toggle("", isOn: Binding(
-                get: { externalLinks.links[link.bundleID]?.state == .active },
-                set: { on in
-                    guard var current = externalLinks.links[link.bundleID] else { return }
-                    current.state = on ? .active : .ignored
-                    externalLinks.set(current)
-                    Task {
-                        await ExternalSourceFeed.sync(viewModel: viewModel,
-                                                      installedApps: dm.installedApps)
-                    }
-                }
-            )).labelsHidden().fixedSize()
         }
         .frame(height: rowHeight)
         .padding(.trailing, 6)
@@ -2616,30 +2594,23 @@ struct RepoManagementView: View {
                 Section {
                     ScrollView(.vertical, showsIndicators: true) {
                         LazyVStack(spacing: 0) {
-                            if allExternalLinks.isEmpty {
-                                emptyRow(L10n.t("还没有外链", "No external links yet"))
+                            if allBookmarks.isEmpty {
+                                emptyRow(L10n.t("还没有外链", "No saved links yet"))
                             } else {
-                                ForEach(allExternalLinks) { link in
-                                    editable(onDelete: {
-                                        externalLinks.remove(bundleID: link.bundleID)
-                                        Task {
-                                            await ExternalSourceFeed.sync(viewModel: viewModel,
-                                                                          installedApps: dm.installedApps)
-                                        }
-                                    }) {
-                                        externalRow(link)
+                                ForEach(allBookmarks) { bookmark in
+                                    editable(onDelete: { bookmarkStore.remove(bookmark) }) {
+                                        bookmarkRow(bookmark)
                                     }
                                 }
                             }
                         }
                         .padding(.trailing, 8)
                     }
-                    .frame(height: listHeight(allExternalLinks.count))
+                    .frame(height: listHeight(allBookmarks.count))
                 } header: {
                     SourceGroupHeader(
                         title: L10n.t("我的外链", "My external links"),
-                        summary: L10n.t("\(externalLinks.count) 个应用", "\(externalLinks.count) apps"),
-                        path: externalFeedPath
+                        summary: L10n.t("\(allBookmarks.count) 条", "\(allBookmarks.count) links")
                     )
                 }
             } else {
@@ -2694,6 +2665,8 @@ struct AddRepoSheet: View {
     @State private var textInput = ""
     @State private var folderName = ""
     @State private var folderLink = ""
+    @State private var linkTitle = ""
+    @State private var linkURL = ""
 
     private var trimmedInput: String {
         textInput.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2705,8 +2678,10 @@ struct AddRepoSheet: View {
             if mode == 0 { return trimmedInput.isEmpty }
             return folderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 && folderLink.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        case .bindings, .links:
+        case .bindings:
             return trimmedInput.isEmpty
+        case .links:
+            return linkURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
     }
 
@@ -2758,15 +2733,16 @@ struct AddRepoSheet: View {
                             .foregroundColor(.secondary)
                     }
                 case .links:
-                    Section(header: Text(L10n.t("外链 JSON", "External links JSON"))) {
-                        TextEditor(text: $textInput).frame(height: 180).autocorrectionDisabled().textInputAutocapitalization(.never)
-                        Button("Paste from Clipboard") {
-                            if let s = UIPasteboard.general.string { textInput = s }
-                        }
+                    Section(header: Text(L10n.t("添加外链", "Add link"))) {
+                        TextField(L10n.t("名称（可留空）", "Name (optional)"), text: $linkTitle)
+                        TextField("https://example.com/app.ipa", text: $linkURL)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                            .keyboardType(.URL)
                     }
                     Section {
-                        Text(L10n.t("按 bundle ID 覆盖；导入后会重新检测链接。",
-                                    "Overwrites by bundle ID; links are re-checked after importing."))
+                        Text(L10n.t("输入外链即可添加，不需要 bundle ID；会出现在下载管理 › 外链收藏，以及设置 › 管理源 › 我的外链。",
+                                    "Enter any link to add it (no bundle ID needed); it shows up under Downloads › Saved links and Settings › Manage sources › My external links."))
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
@@ -2820,10 +2796,9 @@ struct AddRepoSheet: View {
         case .bindings:
             GitHubSourceCenter.shared.importBindingsJSON(textInput)
         case .links:
-            ExternalLinkStore.shared.importJSON(textInput)
-            Task {
-                await ExternalSourceFeed.sync(viewModel: viewModel, installedApps: dm.installedApps)
-            }
+            var url = linkURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !url.isEmpty, !url.lowercased().hasPrefix("http") { url = "https://" + url }
+            URLBookmarkStore.shared.add(title: linkTitle, urlString: url)
         }
     }
 }
@@ -2852,7 +2827,8 @@ enum RestoreKind: String, Identifiable {
         switch self {
         case .sources: return L10n.t("粘贴源 JSON，或一行一个 URL", "Paste source JSON, or one URL per line")
         case .bindings: return L10n.t("粘贴绑定的 JSON", "Paste the bindings JSON")
-        case .links: return L10n.t("粘贴外链的 JSON", "Paste the external links JSON")
+        case .links: return L10n.t("粘贴外链收藏的 JSON（也兼容旧的「我的外链」JSON）",
+                                   "Paste saved-links JSON (legacy external-link JSON is also accepted)")
         }
     }
 
@@ -2865,8 +2841,8 @@ enum RestoreKind: String, Identifiable {
             return L10n.t("按 bundle ID 覆盖，保留状态与置信度。",
                           "Overwrite by bundle ID, keeping state and confidence.")
         case .links:
-            return L10n.t("按 bundle ID 覆盖；导入后会重新检测链接，旧缓存信息不保留。",
-                          "Overwrite by bundle ID; links are re-checked after import and old cache data is dropped.")
+            return L10n.t("按 URL 合并收藏：已存在的更新名称，其余跳过；兼容旧的「我的外链」JSON。",
+                          "Merged into saved links by URL: existing entries get the new name, others are skipped; legacy external-link JSON is accepted.")
         }
     }
 }
@@ -2875,7 +2851,7 @@ struct RestoreImportSheet: View {
     let kind: RestoreKind
     @ObservedObject var viewModel: AppStoreViewModel
     @ObservedObject var center: GitHubSourceCenter
-    @ObservedObject var links: ExternalLinkStore
+    @ObservedObject var bookmarkStore: URLBookmarkStore
 
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
@@ -2940,7 +2916,7 @@ struct RestoreImportSheet: View {
         switch kind {
         case .sources: summary = viewModel.importReposMerging(text)
         case .bindings: summary = center.importBindingsJSON(text)
-        case .links: summary = ExternalLinkStore.shared.importJSON(text)
+        case .links: summary = URLBookmarkStore.shared.importJSON(text)
         }
         succeeded = summary.added > 0 || summary.replaced > 0
         var parts = [

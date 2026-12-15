@@ -116,6 +116,7 @@ struct InstalledAppsView: View {
     @State private var shareURL: URL? = nil
     @State private var didCheckUpdates = false
     @ObservedObject private var tabReset = TabResetCenter.shared
+    @ObservedObject private var provenance = GitHubProvenanceStore.shared
     @State private var didScanSources = false
     @State private var isScanning = false
     @State private var showMultitaskGuide = false
@@ -158,7 +159,46 @@ struct InstalledAppsView: View {
     /// A GitHub binding wins over everything else: apps with a confirmed binding are "bound",
     /// the rest are "unbound" (sources and external links no longer decide the category).
     private var boundApps: [LocalApp] {
-        downloadManager.installedApps.filter { github.confirmedSlug(for: $0.bundleID) != nil }
+        var list = downloadManager.installedApps.filter { github.confirmedSlug(for: $0.bundleID) != nil }
+        let installedIDs = Set(downloadManager.installedApps.map { $0.bundleID })
+        for (bundleID, _) in provenance.sources where provenance.confirmedSource(for: bundleID) != nil {
+            guard !installedIDs.contains(bundleID) else { continue }
+            list.append(missingBoundApp(bundleID: bundleID))
+        }
+        // Repo "bind as a new app" entries: shown immediately (before installation) with the
+        // repo's name/icon; once an ipa is downloaded they turn into a normal bundle-ID binding.
+        for (fullName, record) in RepoLibraryStore.shared.pendingBinds {
+            let pseudoID = "pending:\(fullName)"
+            guard !installedIDs.contains(pseudoID) else { continue }
+            list.append(LocalApp(name: record.name,
+                                 bundleID: pseudoID,
+                                 version: nil,
+                                 url: downloadManager.currentAppsFolder.appendingPathComponent("\(fullName).app"),
+                                 iconURL: RepoIconResolver.shared.icon(for: record).flatMap { URL(string: $0) }))
+        }
+        return list
+    }
+
+    /// A confirmed binding whose app is not installed yet: shown greyed out with 未安装 and a
+    /// Download button so it does not have to be installed before binding.
+    private func missingBoundApp(bundleID: String) -> LocalApp {
+        let bound = provenance.sources[bundleID]
+        let storeItem = viewModel.bestStoreItem(for: bundleID)
+        let name = storeItem?.name ?? bound?.appName ?? bundleID
+        var iconURL = storeItem?.iconURL.flatMap { URL(string: $0) }
+        if iconURL == nil, let ref = bound?.ref {
+            let records = RepoLibraryStore.shared.mine + RepoLibraryStore.shared.followed
+            if let record = records.first(where: { $0.ref == ref }) {
+                if let icon = RepoIconResolver.shared.icon(for: record) {
+                    iconURL = URL(string: icon)
+                }
+            }
+        }
+        return LocalApp(name: name,
+                        bundleID: bundleID,
+                        version: nil,
+                        url: downloadManager.currentAppsFolder.appendingPathComponent("\(bundleID).app"),
+                        iconURL: iconURL)
     }
 
     private var unboundApps: [LocalApp] {
@@ -216,6 +256,10 @@ struct InstalledAppsView: View {
     }
 
     private func updateURL(for app: LocalApp) -> URL? {
+        if app.bundleID.hasPrefix("pending:"),
+           let url = RepoLibraryStore.shared.pendingAssetURL(forFullName: String(app.bundleID.dropFirst(8))) {
+            return URL(string: url)
+        }
         if let info = github.updates[app.bundleID] {
             // Rolling-tag releases carry a date, not a version. If that release is not newer than
             // what is installed, there is nothing to do - showing "Install" next to an old local
@@ -242,6 +286,15 @@ struct InstalledAppsView: View {
                 return URL(string: link.url)
             }
             if link.hasUpdate == true { return URL(string: link.url) }
+        }
+        // Bound before installation: a downloaded ipa may already exist (its remote URL maps to
+        // the local file), or the store has the app but no installed version to compare against.
+        if let local = downloadManager.ipaInDownloads(matching: app),
+           let remote = downloadManager.remoteURLString(for: local) {
+            return URL(string: remote)
+        }
+        if app.version == nil, let item = viewModel.bestStoreItem(for: app.bundleID) {
+            return URL(string: item.downloadURL)
         }
         return nil
     }
@@ -906,10 +959,6 @@ struct InstalledAppsView: View {
                              storeApps: viewModel.displayApps,
                              excludingCandidatesFor: fileSourceBundleIDs)
         await BoundSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps, force: true)
-        if UserDefaults.standard.object(forKey: "kUpdateCheckIncludesExternalLinks") as? Bool ?? true {
-            await ExternalLinkChecker.refreshAll(installedApps: downloadManager.installedApps)
-            await ExternalSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps)
-        }
         didCheckUpdates = true
 
         let checked = boundApps.count
@@ -1112,13 +1161,20 @@ struct InstalledAppRow: View {
 
     @EnvironmentObject var downloadManager: DownloadManager
 
+    private var isInstalled: Bool { downloadManager.isAppInstalled(bundleID: app.bundleID) }
+
     var body: some View {
         HStack(spacing: 12) {
             icon
             VStack(alignment: .leading, spacing: 2) {
                 Text(app.name).font(.body).lineLimit(1)
-                Text(app.bundleID).font(.caption2).foregroundColor(.secondary).lineLimit(1)
-                if let version = app.version {
+                Text(app.bundleID.hasPrefix("pending:") ? String(app.bundleID.dropFirst(8)) : app.bundleID)
+                    .font(.caption2).foregroundColor(.secondary).lineLimit(1)
+                if !isInstalled {
+                    Text(L10n.t("未安装", "Not installed"))
+                        .font(.caption2)
+                        .foregroundColor(.orange)
+                } else if let version = app.version {
                     Text(version).font(.caption2).foregroundColor(.secondary)
                 }
                 if filter == .bound, updateURL == nil,
@@ -1136,11 +1192,28 @@ struct InstalledAppRow: View {
     }
 
     @ViewBuilder private var icon: some View {
-        if let url = app.iconURL, let data = try? Data(contentsOf: url), let image = UIImage(data: data) {
-            Image(uiImage: image).resizable().frame(width: 46, height: 46).cornerRadius(10)
+        iconImage
+            .frame(width: 46, height: 46)
+            .cornerRadius(10)
+            .grayscale(isInstalled ? 0 : 1)
+            .opacity(isInstalled ? 1 : 0.5)
+    }
+
+    @ViewBuilder private var iconImage: some View {
+        if let url = app.iconURL {
+            if url.isFileURL {
+                if let data = try? Data(contentsOf: url), let image = UIImage(data: data) {
+                    Image(uiImage: image).resizable()
+                } else {
+                    Image(systemName: "app.fill").resizable().foregroundColor(.gray)
+                }
+            } else {
+                CachedImage(urlString: url.absoluteString) {
+                    Image(systemName: "app.fill").resizable().foregroundColor(.gray)
+                }
+            }
         } else {
-            Image(systemName: "app.fill").resizable().frame(width: 46, height: 46)
-                .foregroundColor(.gray).cornerRadius(10)
+            Image(systemName: "app.fill").resizable().foregroundColor(.gray)
         }
     }
 
@@ -1183,6 +1256,45 @@ struct InstalledAppRow: View {
 
     /// Bound: downloading / downloaded / update available / already up to date.
     @ViewBuilder private var boundTrailing: some View {
+        if !isInstalled {
+            missingTrailing
+        } else {
+            installedTrailing
+        }
+    }
+
+    /// Bound but not installed: Download, then Install once the ipa is local.
+    @ViewBuilder private var missingTrailing: some View {
+        if let url = updateURL {
+            if let status = downloadManager.downloadStates[url] {
+                switch status {
+                case .downloading(let progress, _, _):
+                    ProgressView(value: progress).frame(width: 56)
+                case .paused, .waitingForConnection:
+                    Button((L10n.t("继续", "Continue"))) { downloadManager.resumeDownload(url: url) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                case .none:
+                    EmptyView()
+                }
+            } else if let local = downloadManager.getLocalFile(for: url) {
+                Button((L10n.t("安装", "Install"))) { onInstall(local) }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+            } else {
+                Button((L10n.t("下载", "Download"))) { onDownload(url) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+        } else {
+            Button((L10n.t("下载", "Download"))) { }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(true)
+        }
+    }
+
+    @ViewBuilder private var installedTrailing: some View {
         if let url = updateURL {
             if let status = downloadManager.downloadStates[url] {
                 switch status {

@@ -38,6 +38,54 @@ final class URLBookmarkStore: ObservableObject {
         save()
     }
 
+    func exportJSON() -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let data = try? encoder.encode(bookmarks),
+              let text = String(data: data, encoding: .utf8) else { return "[]" }
+        return text
+    }
+
+    /// Accepts the bookmark array format and the older "my external links" JSON
+    /// (`[{ "url": ..., "appName": ... }]`). Merges by URL.
+    func importJSON(_ text: String) -> RestoreSummary {
+        var summary = RestoreSummary()
+        let data = Data(text.utf8)
+        var incoming: [URLBookmark] = []
+        if let list = try? JSONDecoder().decode([URLBookmark].self, from: data) {
+            incoming = list
+        } else if let legacy = try? JSONDecoder().decode([LegacyExternalLink].self, from: data) {
+            incoming = legacy.map {
+                URLBookmark(title: ($0.appName ?? "").isEmpty ? $0.url : ($0.appName ?? $0.url),
+                            urlString: $0.url)
+            }
+        } else {
+            summary.skipped = 1
+            summary.note = L10n.t("无法解析 JSON", "Could not parse the JSON")
+            return summary
+        }
+        for item in incoming {
+            let url = item.urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !url.isEmpty else { summary.skipped += 1; continue }
+            let name = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = name.isEmpty ? url : name
+            if let index = bookmarks.firstIndex(where: { $0.urlString == url }) {
+                if bookmarks[index].title != title { bookmarks[index].title = title }
+                summary.replaced += 1
+            } else {
+                bookmarks.append(URLBookmark(title: title, urlString: url))
+                summary.added += 1
+            }
+        }
+        save()
+        return summary
+    }
+
+    private struct LegacyExternalLink: Codable {
+        let url: String
+        let appName: String?
+    }
+
     private func load() {
         guard let data = try? Data(contentsOf: fileURL),
               let list = try? JSONDecoder().decode([URLBookmark].self, from: data) else { return }

@@ -52,6 +52,7 @@ struct GitHubRelease: Codable, Sendable, Identifiable {
     let prerelease: Bool
     let draft: Bool
     let publishedAt: String?
+    let body: String?
     let assets: [Asset]
 
     enum CodingKeys: String, CodingKey {
@@ -61,6 +62,7 @@ struct GitHubRelease: Codable, Sendable, Identifiable {
         case prerelease
         case draft
         case publishedAt = "published_at"
+        case body
         case assets
     }
 
@@ -690,6 +692,50 @@ final class GitHubSourceCenter: ObservableObject {
             }
         }
 
+        // Resolve GitHub-store hint URLs first (no network), then discover the remaining apps in
+        // parallel chunks. Discovery stays rate-limited by waitForSearchSlot, but overlapping the
+        // release lookups cuts the scan time noticeably.
+        for (bundleID, hint) in hintURLs {
+            if GitHubProvenanceStore.shared.binding(for: bundleID) == nil,
+               let parsed = GitHubLink.sourceRef(from: hint) {
+                GitHubProvenanceStore.shared.setRef(parsed, state: .pending, confidence: .store, for: bundleID)
+            }
+        }
+        if discovering {
+            let unboundApps = installedApps.filter { app in
+                guard !app.bundleID.isEmpty, app.bundleID != "unknown" else { return false }
+                return GitHubProvenanceStore.shared.binding(for: app.bundleID) == nil
+            }
+            scanProgress = SourceScanProgress(done: 0, total: unboundApps.count)
+            var discovered = 0
+            var cursor = 0
+            while cursor < unboundApps.count {
+                let chunk = Array(unboundApps[cursor..<min(cursor + 4, unboundApps.count)])
+                let outcomes: [(LocalApp, DiscoveryOutcome)] = await withTaskGroup(of: (LocalApp, DiscoveryOutcome).self) { group in
+                    for app in chunk {
+                        group.addTask {
+                            let outcome = await self.discoverSource(for: app, ignoringCooldown: true)
+                            return (app, outcome)
+                        }
+                    }
+                    var results: [(LocalApp, DiscoveryOutcome)] = []
+                    for await result in group { results.append(result) }
+                    return results
+                }
+                for (app, outcome) in outcomes {
+                    discovered += 1
+                    scanProgress = SourceScanProgress(done: discovered, total: unboundApps.count)
+                    switch outcome {
+                    case .found(let ref):
+                        GitHubProvenanceStore.shared.setRef(ref, state: .pending, confidence: .search, for: app.bundleID)
+                    case .failure(let reason):
+                        scanFailures[app.bundleID] = reason
+                    }
+                }
+                cursor += chunk.count
+            }
+        }
+
         var newUpdates: [String: GitHubUpdateInfo] = [:]
         var failedBundles = Set<String>()
         var pending: [SourceCandidate] = []
@@ -715,7 +761,7 @@ final class GitHubSourceCenter: ObservableObject {
                 GitHubProvenanceStore.shared.setRef(parsed, state: .pending, confidence: .store, for: bundleID)
                 binding = GitHubProvenanceStore.shared.binding(for: bundleID)
             }
-            if binding == nil, discovering {
+            if binding == nil, discovering, scanFailures[bundleID] == nil {
                 let outcome = await discoverSource(for: app, ignoringCooldown: true)
                 if let progress = scanProgress {
                     scanProgress = SourceScanProgress(done: progress.done + 1, total: progress.total)
@@ -1010,16 +1056,23 @@ final class GitHubSourceCenter: ObservableObject {
         discoveryDates[key] = Date()
 
         let needle = name.lowercased().replacingOccurrences(of: " ", with: "")
-        var queries = ["\(name) in:name", "\(name) ipa"]
-        // Extra signals: the bundle ID itself (often present in the README) and the author
-        // segment of a reverse-DNS bundle ID (com.foo.bar -> "foo").
+        // Fewer queries per app (each search costs one rate-limited call): the bundle ID first
+        // (most precise, often found in the README), then the name (GitHub's default search
+        // covers name/description/readme), then a space-free variant (repo "WQFiles" vs app
+        // "WQ Files"). A bad query no longer aborts the whole scan.
+        var queries: [String] = []
         let bundleID = app.bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
         if bundleID.count >= 4, bundleID.contains(".") {
-            queries.insert("\"\(bundleID)\"", at: 0)
-            let segments = bundleID.split(separator: ".").map(String.init)
-            if segments.count >= 3 {
-                queries.append("user:\(segments[1]) \(name)")
-            }
+            let cleanBundle = bundleID.replacingOccurrences(of: "\"", with: "")
+            queries.append("\"\(cleanBundle)\"")
+        }
+        queries.append(name)
+        let compact = name.replacingOccurrences(of: " ", with: "")
+        if compact != name { queries.append(compact) }
+        // Last resort: the author-ish segment of a reverse-DNS bundle ID (com.foo.bar -> "foo").
+        let segments = bundleID.split(separator: ".").map(String.init)
+        if segments.count >= 3, segments[1].count >= 2 {
+            queries.append("user:\(segments[1]) \(name)")
         }
         var sawRepo = false
         var sawRelease = false
@@ -1031,7 +1084,7 @@ final class GitHubSourceCenter: ObservableObject {
             case .found(let refs):
                 if refs.isEmpty { continue }
                 sawRepo = true
-                for ref in refs.prefix(8) {
+                for ref in refs.prefix(3) {
                     let list = await releases(for: ref)
                     if list.isEmpty { continue }
                     sawRelease = true
@@ -1054,7 +1107,9 @@ final class GitHubSourceCenter: ObservableObject {
                 Logger.shared.error("Source scan: search rate limited for \(name)")
                 return .failure(.rateLimited)
             case .failed(let message):
-                Logger.shared.error("Source scan: search failed for \(name): \(message)")
+                Logger.shared.error("Source scan: search failed for \(name) [\(query)]: \(message)")
+                // A malformed query (HTTP 422) should not abort the scan; try the next query.
+                if message.contains("422") { continue }
                 return .failure(.network)
             }
         }

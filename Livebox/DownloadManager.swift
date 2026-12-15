@@ -520,7 +520,7 @@ class DownloadManager: NSObject, ObservableObject {
     
     /// Remote URL an .ipa came from: the recorded download URL for local files,
     /// or the URL itself when it is already remote.
-    private func remoteURLString(for localURL: URL) -> String? {
+    func remoteURLString(for localURL: URL) -> String? {
         if localURL.isFileURL {
             return remoteURLsByLocalPath[localURL.path]
         }
