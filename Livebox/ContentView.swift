@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -1100,20 +1101,22 @@ struct DirectDownloadView: View {
                                         .onLongPressGesture(minimumDuration: 0.45) {
                                             pendingBookmark = bookmark
                                         }
-                                    .confirmationDialog(bookmark.title,
-                                                        isPresented: Binding(
-                                                            get: { pendingBookmark?.id == bookmark.id },
-                                                            set: { if !$0 { pendingBookmark = nil } }),
-                                                        titleVisibility: .visible) {
-                                        Button(L10n.t("删除", "Delete"), role: .destructive) {
-                                            bookmarkStore.remove(bookmark)
-                                            pendingBookmark = nil
-                                        }
-                                        Button(L10n.t("取消", "Cancel"), role: .cancel) {
-                                            pendingBookmark = nil
-                                        }
-                                    }
                                 }
+                            }
+                        }
+                        .confirmationDialog(pendingBookmark?.title ?? L10n.t("外链收藏", "Saved link"),
+                                            isPresented: Binding(
+                                                get: { pendingBookmark != nil },
+                                                set: { if !$0 { pendingBookmark = nil } }),
+                                            titleVisibility: .visible) {
+                            Button(L10n.t("删除", "Delete"), role: .destructive) {
+                                if let bookmark = pendingBookmark {
+                                    bookmarkStore.remove(bookmark)
+                                }
+                                pendingBookmark = nil
+                            }
+                            Button(L10n.t("取消", "Cancel"), role: .cancel) {
+                                pendingBookmark = nil
                             }
                         }
                         .frame(height: 180)
