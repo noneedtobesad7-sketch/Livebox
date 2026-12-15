@@ -103,6 +103,8 @@ struct GitHubUpdateInfo: Equatable, Sendable {
     let tag: String
     /// Release date, used when the tag is not a number (nightly, build-42, ...).
     var publishedAt: Date? = nil
+    /// Release body, shown in the App Store-style update sheet.
+    var notes: String? = nil
 }
 
 /// How the repository was found, shown to the user before confirming.
@@ -810,7 +812,8 @@ final class GitHubSourceCenter: ObservableObject {
                     version: newest.version,
                     downloadURL: newestAsset.browserDownloadURL,
                     tag: newest.tagName,
-                    publishedAt: newest.publishedDate
+                    publishedAt: newest.publishedDate,
+                    notes: newest.body
                 )
             } else {
                 latest.removeValue(forKey: bundleID)
@@ -877,7 +880,8 @@ final class GitHubSourceCenter: ObservableObject {
                     version: release.version,
                     downloadURL: asset.browserDownloadURL,
                     tag: release.tagName,
-                    publishedAt: release.publishedDate
+                    publishedAt: release.publishedDate,
+                    notes: release.body
                 )
             }
         }

@@ -562,10 +562,10 @@ struct GitHubRepoView: View {
                         library.addPendingBind(record)
                         Task { await library.resolvePendingAsset(record) }
                         NotificationManager.shared.show(
-                            title: L10n.t("已记录", "Saved"),
-                            message: L10n.t("下载或安装这个仓库的 ipa 后会自动绑定为新 App。",
-                                            "The repo binds as a new app once its ipa is downloaded or installed."),
-                            type: .info)
+                            title: L10n.t("已绑定", "Bound"),
+                            message: L10n.t("已显示在应用界面 › 已绑定；下载或安装这个仓库的 ipa 后会关联真实 bundle ID。",
+                                            "Shown under My Apps › Bound; the real bundle ID is attached once this repo's ipa is downloaded or installed."),
+                            type: .success)
                     }
                     bindTarget = nil
                 }
@@ -899,11 +899,15 @@ struct GitHubRepoView: View {
     }
 
     private func isBound(_ record: RepoRecord) -> Bool {
+        if library.pendingBinds[record.fullName] != nil { return true }
         guard let ref = record.ref else { return false }
         return provenance.sources.values.contains { $0.ref == ref }
     }
 
     private func unbindRepo(_ record: RepoRecord) {
+        if library.pendingBinds[record.fullName] != nil {
+            library.removePendingBind(record)
+        }
         guard let ref = record.ref else { return }
         for (bundleID, bound) in provenance.sources where bound.ref == ref {
             GitHubProvenanceStore.shared.removeBinding(for: bundleID)

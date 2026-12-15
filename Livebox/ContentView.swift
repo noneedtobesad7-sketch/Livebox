@@ -659,6 +659,8 @@ struct InstalledAppItem: View {
     @State private var showActions = false
     @AppStorage("kFileLevelUpdate") private var fileLevelUpdateEnabled = false
     
+    private var isInstalled: Bool { downloadManager.isAppInstalled(bundleID: app.bundleID) }
+
     var githubUpdate: GitHubUpdateInfo? {
         github.updates[app.bundleID]
     }
@@ -822,19 +824,42 @@ struct InstalledAppItem: View {
         }
     }
 
+    @ViewBuilder private var gridIcon: some View {
+        if let icon = app.iconURL {
+            if icon.isFileURL {
+                if let data = try? Data(contentsOf: icon), let img = UIImage(data: data) {
+                    Image(uiImage: img).resizable().frame(width: 70, height: 70).cornerRadius(14)
+                } else {
+                    Image(systemName: "app.fill").resizable().frame(width: 70, height: 70).foregroundColor(.gray).cornerRadius(14)
+                }
+            } else {
+                CachedImage(urlString: icon.absoluteString) {
+                    Image(systemName: "app.fill").resizable().frame(width: 70, height: 70).foregroundColor(.gray)
+                }
+                .frame(width: 70, height: 70).cornerRadius(14)
+            }
+        } else {
+            Image(systemName: "app.fill").resizable().frame(width: 70, height: 70).foregroundColor(.gray).cornerRadius(14)
+        }
+    }
+
     var body: some View {
         VStack(spacing: 6) {
                 ZStack(alignment: .topTrailing) {
-                    if let icon = app.iconURL, let data = try? Data(contentsOf: icon), let img = UIImage(data: data) {
-                        Image(uiImage: img).resizable().frame(width: 70, height: 70).cornerRadius(14)
-                    } else {
-                        Image(systemName: "app.fill").resizable().frame(width: 70, height: 70).foregroundColor(.gray).cornerRadius(14)
-                    }
+                    gridIcon
+                        .grayscale(isInstalled ? 0 : 1)
+                        .opacity(isInstalled ? 1 : 0.5)
                 }
                 Text(app.name).font(.caption).lineLimit(2).frame(height: 35, alignment: .top)
 
                 // No buttons in the grid: updates are downloaded / installed from the Bound list.
-                if let version = app.version {
+                if !isInstalled {
+                    Text(L10n.t("未安装", "Not installed"))
+                        .font(.system(size: 10))
+                        .foregroundColor(.orange)
+                        .lineLimit(1)
+                        .frame(height: 14)
+                } else if let version = app.version {
                     Text(version)
                         .font(.system(size: 10))
                         .foregroundColor(.secondary)
@@ -845,8 +870,8 @@ struct InstalledAppItem: View {
                 }
             }
         .contentShape(Rectangle())
-        .onTapGesture { openApp() }
-        .onLongPressGesture(minimumDuration: 0.45) { showActions = true }
+        .onTapGesture { if isInstalled { openApp() } }
+        .onLongPressGesture(minimumDuration: 0.45) { if isInstalled { showActions = true } }
         .sheet(isPresented: $showActions) { actionsSheet }
         .alert("Setup Required", isPresented: $showSetupNeeded) {
             Button("Open LiveContainer") {

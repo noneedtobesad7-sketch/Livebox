@@ -115,6 +115,8 @@ struct InstalledAppsView: View {
     @State private var manualTarget: LocalApp? = nil
     @State private var shareURL: URL? = nil
     @State private var didCheckUpdates = false
+    @State private var updateSheetItems: [AppUpdateSheetItem] = []
+    @State private var showUpdatesSheet = false
     @ObservedObject private var tabReset = TabResetCenter.shared
     @ObservedObject private var provenance = GitHubProvenanceStore.shared
     @State private var didScanSources = false
@@ -208,7 +210,10 @@ struct InstalledAppsView: View {
     private var shownApps: [LocalApp] {
         let base: [LocalApp]
         switch filter {
-        case .all: base = downloadManager.installedApps
+        case .all:
+            base = downloadManager.installedApps + boundApps.filter {
+                !downloadManager.isAppInstalled(bundleID: $0.bundleID)
+            }
         case .bound: base = boundApps
         case .unbound: base = unboundApps
         }
@@ -321,6 +326,18 @@ struct InstalledAppsView: View {
                 content
             }
             .id(tabReset.inner[1] ?? 0)
+            .sheet(isPresented: $showUpdatesSheet) {
+                AppUpdatesSheet(items: updateSheetItems,
+                                onDownload: { downloadManager.startDownload(url: $0) },
+                                onInstall: { file, app in installFromUpdateSheet(file: file, app: app) },
+                                onDownloadAll: {
+                                    for item in updateSheetItems {
+                                        if let url = item.downloadURL {
+                                            downloadManager.startDownload(url: url)
+                                        }
+                                    }
+                                })
+            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -621,6 +638,7 @@ struct InstalledAppsView: View {
                 }
                 .padding()
             }
+            .refreshable { await pullRefresh() }
         } else {
             List {
                 ForEach(shownApps) { app in
@@ -669,6 +687,7 @@ struct InstalledAppsView: View {
                 }
             }
             .listStyle(.plain)
+            .refreshable { await pullRefresh() }
         }
     }
 
@@ -701,9 +720,17 @@ struct InstalledAppsView: View {
         case updateAll
     }
 
+    /// Bound apps that are actually installed (bulk actions and update checks ignore
+    /// bindings whose app is not installed yet).
+    private var installedBoundApps: [LocalApp] {
+        boundApps.filter { downloadManager.isAppInstalled(bundleID: $0.bundleID) }
+    }
+
     /// Apps that still have an update available.
     private var pendingUpdateApps: [LocalApp] {
-        boundApps.filter { updateURL(for: $0) != nil }
+        boundApps.filter {
+            downloadManager.isAppInstalled(bundleID: $0.bundleID) && updateURL(for: $0) != nil
+        }
     }
 
     /// Of those, the ones without a local .ipa yet.
@@ -757,8 +784,8 @@ struct InstalledAppsView: View {
         case .bound:
             switch boundAction {
             case .none: break
-            case .downloadAll: downloadAll(boundApps)
-            case .updateAll: startBatchUpdate(boundApps)
+            case .downloadAll: downloadAll(installedBoundApps)
+            case .updateAll: startBatchUpdate(installedBoundApps)
             }
         case .unbound:
             // The scan lives in the toolbar; this button only opens the confirmed-candidate list.
@@ -951,7 +978,7 @@ struct InstalledAppsView: View {
         }
     }
 
-    private func checkUpdates() async {
+    private func checkUpdates(notify: Bool = true) async {
         isScanning = true
         defer { isScanning = false }
         viewModel.checkForUpdates(installedApps: downloadManager.installedApps)
@@ -961,8 +988,9 @@ struct InstalledAppsView: View {
         await BoundSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps, force: true)
         didCheckUpdates = true
 
-        let checked = boundApps.count
+        let checked = boundApps.filter { downloadManager.isAppInstalled(bundleID: $0.bundleID) }.count
         let updates = connectedUpdatesCount()
+        guard notify else { return }
         if let error = github.lastError, !error.isEmpty, !isCancellation(error) {
             NotificationManager.shared.show(
                 title: L10n.t("检查更新", "Check Updates"),
@@ -983,12 +1011,64 @@ struct InstalledAppsView: View {
         }
     }
 
+    /// Pull-to-refresh: check, then show the App Store-style update sheet when something is new.
+    private func pullRefresh() async {
+        await checkUpdates(notify: false)
+        let items = buildUpdateItems()
+        if items.isEmpty {
+            NotificationManager.shared.show(
+                title: L10n.t("检查更新", "Check Updates"),
+                message: L10n.t("全部已是最新", "Everything is up to date"),
+                type: .info)
+        } else {
+            updateSheetItems = items
+            showUpdatesSheet = true
+        }
+    }
+
+    private func buildUpdateItems() -> [AppUpdateSheetItem] {
+        var out: [AppUpdateSheetItem] = []
+        for app in downloadManager.installedApps {
+            guard let url = updateURL(for: app) else { continue }
+            let info = github.updates[app.bundleID]
+            let storeItem = viewModel.bestStoreItem(for: app.bundleID)
+            out.append(AppUpdateSheetItem(
+                app: app,
+                version: offeredVersion(for: app) ?? "",
+                date: info?.publishedAt ?? storeItem?.parsedVersionDate,
+                notes: info?.notes,
+                downloadURL: url,
+                source: info != nil ? .github : .store))
+        }
+        return out
+    }
+
+    private func installFromUpdateSheet(file: URL, app: LocalApp) {
+        guard !downloadManager.isHandingOff else { return }
+        if let problem = IPAValidation.problem(with: file) {
+            NotificationManager.shared.show(
+                title: L10n.t("这个 ipa 装不了", "This .ipa cannot be installed"),
+                message: problem,
+                type: .error)
+            return
+        }
+        if downloadManager.backupIPABeforeUpdate,
+           !downloadManager.fullSnapshotBeforeUpdate,
+           downloadManager.ipaInDownloads(matching: app) == nil {
+            missingIPABackup = app
+            return
+        }
+        performInstall(file: file, app: app)
+    }
+
     private func isCancellation(_ message: String) -> Bool {
         message.contains("取消") || message.lowercased().contains("cancel")
     }
 
     private func connectedUpdatesCount() -> Int {
-        boundApps.filter { github.update(for: $0.bundleID) != nil }.count
+        boundApps.filter {
+            downloadManager.isAppInstalled(bundleID: $0.bundleID) && github.update(for: $0.bundleID) != nil
+        }.count
     }
 
     private func refreshExternalLinks() async {
@@ -1429,5 +1509,207 @@ struct AppSwitcherSheet: View {
             UIApplication.shared.open(url)
         }
         dismiss()
+    }
+}
+
+// MARK: - App Store-style update sheet
+
+struct AppUpdateSheetItem: Identifiable {
+    enum Source { case github, store }
+    let app: LocalApp
+    let version: String
+    let date: Date?
+    let notes: String?
+    let downloadURL: URL?
+    let source: Source
+    var id: String { app.bundleID }
+}
+
+/// Update list shown after pulling down the app list; right-side buttons follow the same
+/// Download -> Install -> Latest logic as the Bound list rows.
+struct AppUpdatesSheet: View {
+    let items: [AppUpdateSheetItem]
+    let onDownload: (URL) -> Void
+    let onInstall: (URL, LocalApp) -> Void
+    let onDownloadAll: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject var downloadManager: DownloadManager
+    @State private var expanded: Set<String> = []
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Button { onDownloadAll() } label: {
+                        HStack {
+                            Text(L10n.t("全部更新", "Update All"))
+                                .font(.headline)
+                                .foregroundColor(.blue)
+                            Spacer()
+                            Text("\(items.count)")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 3)
+                                .background(Capsule().fill(Color.red))
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 14)
+                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(Color(uiColor: .secondarySystemBackground)))
+                    }
+                    .buttonStyle(.plain)
+
+                    Text(L10n.t("可供下载并安装的更新", "Updates available to download and install"))
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                        .padding(.horizontal, 4)
+
+                    ForEach(items) { item in
+                        updateCard(item)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+            }
+            .navigationTitle(L10n.t("App 更新", "App Updates"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button(L10n.t("完成", "Done")) { dismiss() }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func updateCard(_ item: AppUpdateSheetItem) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                iconView(item.app)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.app.name).font(.headline).lineLimit(2)
+                    HStack(spacing: 6) {
+                        Text(dateText(item.date)).font(.caption).foregroundColor(.secondary)
+                        if !item.version.isEmpty {
+                            Text("→ \(item.version)").font(.caption).foregroundColor(.secondary)
+                        }
+                    }
+                }
+                Spacer(minLength: 8)
+                trailing(item)
+            }
+            notesView(item)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .fill(Color(uiColor: .secondarySystemBackground)))
+    }
+
+    @ViewBuilder
+    private func iconView(_ app: LocalApp) -> some View {
+        if let icon = app.iconURL, let data = try? Data(contentsOf: icon), let img = UIImage(data: data) {
+            Image(uiImage: img).resizable().frame(width: 52, height: 52).cornerRadius(12)
+        } else {
+            Image(systemName: "app.fill").resizable().frame(width: 52, height: 52).foregroundColor(.gray).cornerRadius(12)
+        }
+    }
+
+    @ViewBuilder
+    private func trailing(_ item: AppUpdateSheetItem) -> some View {
+        if let url = item.downloadURL {
+            if let status = downloadManager.downloadStates[url] {
+                switch status {
+                case .downloading(let progress, _, _):
+                    ProgressView(value: progress).frame(width: 56)
+                case .paused, .waitingForConnection:
+                    Button(L10n.t("继续", "Continue")) { downloadManager.resumeDownload(url: url) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                case .none:
+                    EmptyView()
+                }
+            } else if let local = downloadManager.getLocalFile(for: url) {
+                if isLocalStale(local, item) {
+                    Button(L10n.t("更新", "Update")) { onDownload(url) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                } else {
+                    Button(L10n.t("安装", "Install")) { onInstall(local, item.app) }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                }
+            } else {
+                Button(L10n.t("更新", "Update")) { onDownload(url) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+        } else {
+            Button(L10n.t("更新", "Update")) { }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(true)
+        }
+    }
+
+    private func isLocalStale(_ local: URL, _ item: AppUpdateSheetItem) -> Bool {
+        let localVersion = downloadManager.ipaVersion(local)
+        if VersionText.isNumeric(item.version), let localVersion, VersionText.isNumeric(localVersion) {
+            return VersionText.isNewer(item.version, than: localVersion)
+        }
+        if let date = item.date,
+           let attrs = try? FileManager.default.attributesOfItem(atPath: local.path),
+           let modified = attrs[.modificationDate] as? Date {
+            return modified < date.addingTimeInterval(-60)
+        }
+        return true
+    }
+
+    @ViewBuilder
+    private func notesView(_ item: AppUpdateSheetItem) -> some View {
+        let notes = cleanNotes(item.notes)
+        if notes.isEmpty {
+            Text(item.source == .store
+                 ? L10n.t("来源：商店源（未提供更新说明）", "From a store source (no release notes)")
+                 : L10n.t("没有更新说明", "No release notes"))
+                .font(.caption)
+                .foregroundColor(.secondary)
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(notes)
+                    .font(.subheadline)
+                    .lineLimit(expanded.contains(item.id) ? nil : 3)
+                Button(expanded.contains(item.id) ? L10n.t("收起", "Less") : L10n.t("更多", "More")) {
+                    if expanded.contains(item.id) {
+                        expanded.remove(item.id)
+                    } else {
+                        expanded.insert(item.id)
+                    }
+                }
+                .font(.caption)
+            }
+        }
+    }
+
+    private func cleanNotes(_ raw: String?) -> String {
+        guard let raw else { return "" }
+        var s = raw
+        s = s.replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
+        s = s.replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "##", with: "")
+            .replacingOccurrences(of: "`", with: "")
+        s = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.count > 1600 { s = String(s.prefix(1600)) + "…" }
+        return s
+    }
+
+    private func dateText(_ date: Date?) -> String {
+        guard let date else { return L10n.t("未知日期", "Unknown date") }
+        if Calendar.current.isDateInToday(date) { return L10n.t("今天", "Today") }
+        if Calendar.current.isDateInYesterday(date) { return L10n.t("昨天", "Yesterday") }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: date)
     }
 }
