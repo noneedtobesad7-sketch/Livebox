@@ -201,20 +201,6 @@ enum VersionText {
         return first.isNumber
     }
 
-    /// Heuristic for store version strings like "2.0.0-beta.1", "1.4-rc2", "nightly".
-    static func isPrerelease(_ raw: String) -> Bool {
-        let s = normalize(raw).lowercased()
-        for marker in ["alpha", "beta", "rc", "preview", "pre", "dev", "nightly", "snapshot",
-                       "canary", "insider", "test"] {
-            if s.contains(marker) { return true }
-        }
-        if let dash = s.firstIndex(of: "-") {
-            let tail = s[s.index(after: dash)...]
-            if !tail.isEmpty, !tail.allSatisfy({ $0.isNumber || $0 == "." }) { return true }
-        }
-        return false
-    }
-
     static func isNewer(_ candidate: String, than current: String) -> Bool {
         let a = normalize(candidate)
         let b = normalize(current)

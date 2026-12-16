@@ -409,11 +409,9 @@ struct InstalledAppsView: View {
                 ManualSourceSheet(app: app, viewModel: viewModel)
             }
             .task {
-                BoundSourceFeed.repair(viewModel: viewModel)
                 await github.refresh(installedApps: downloadManager.installedApps,
                                      storeApps: viewModel.displayApps,
                                      excludingCandidatesFor: fileSourceBundleIDs)
-                await BoundSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps, force: true)
                 if sortRaw == "releaseDate" {
                     await releaseDates.refreshIfNeeded(downloadManager.installedApps)
                 }
@@ -839,11 +837,6 @@ struct InstalledAppsView: View {
 
     private func unbind(_ app: LocalApp) {
         GitHubProvenanceStore.shared.removeBinding(for: app.bundleID)
-        Task {
-            await BoundSourceFeed.sync(viewModel: viewModel,
-                                       installedApps: downloadManager.installedApps,
-                                       force: true)
-        }
     }
 
     /// Install/update through the shared entry: LC hand-off when multitask is on, file-level
@@ -854,7 +847,6 @@ struct InstalledAppsView: View {
             let result = await downloadManager.installIPA(file, app: app)
             switch result {
             case .handedOff:
-                ExternalLinkStore.shared.clearUpdate(bundleID: app.bundleID)
                 let publishedAt = github.updates[app.bundleID]?.publishedAt ?? Date()
                 downloadManager.watchInstalledVersion(for: app.bundleID, from: app.version) {
                     downloadManager.confirmInstallIfChanged(bundleID: app.bundleID,
@@ -862,7 +854,6 @@ struct InstalledAppsView: View {
                                                             publishedAt: publishedAt)
                 }
             case .fileLevel:
-                ExternalLinkStore.shared.clearUpdate(bundleID: app.bundleID)
                 NotificationManager.shared.show(
                     title: L10n.t("已安装", "Installed"),
                     message: L10n.t("\(app.name) 已用文件级方式安装，数据容器保留。",
@@ -916,7 +907,6 @@ struct InstalledAppsView: View {
             let result = await downloadManager.installIPA(file, app: app)
             switch result {
             case .handedOff:
-                ExternalLinkStore.shared.clearUpdate(bundleID: app.bundleID)
                 batchDone += 1
                 NotificationManager.shared.show(
                     title: L10n.t("全部安装", "Install All"),
@@ -936,7 +926,6 @@ struct InstalledAppsView: View {
                     }
                 }
             case .fileLevel:
-                ExternalLinkStore.shared.clearUpdate(bundleID: app.bundleID)
                 batchDone += 1
                 NotificationManager.shared.show(
                     title: L10n.t("全部安装", "Install All"),
@@ -974,7 +963,6 @@ struct InstalledAppsView: View {
         await github.refresh(installedApps: downloadManager.installedApps,
                              storeApps: viewModel.displayApps,
                              excludingCandidatesFor: fileSourceBundleIDs)
-        await BoundSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps, force: true)
         didCheckUpdates = true
 
         let checked = boundApps.filter { downloadManager.isAppInstalled(bundleID: $0.bundleID) }.count
@@ -1078,7 +1066,6 @@ struct InstalledAppsView: View {
                              storeApps: viewModel.displayApps,
                              excludingCandidatesFor: fileSourceBundleIDs,
                              discovering: true)
-        await BoundSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps, force: true)
         isScanning = false
         didScanSources = true
 

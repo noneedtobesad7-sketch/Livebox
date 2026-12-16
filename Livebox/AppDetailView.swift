@@ -5,14 +5,10 @@ struct AppDetailView: View {
     @ObservedObject var viewModel: AppStoreViewModel
     @EnvironmentObject var downloadManager: DownloadManager
     @State private var showSetupNeeded = false
-    @AppStorage("kStoreIncludePrereleases") private var includePrereleases = true
-
-    // Helper to extract versions cleanly and avoid compiler confusion in ViewBuilder.
-    // Shows the newest three; pre-release versions follow the Store refresh switch.
+    
+    // Helper to extract versions cleanly and avoid compiler confusion in ViewBuilder
     private var versionHistory: [AppItem] {
-        let all = viewModel.getVersions(for: app)
-        let filtered = includePrereleases ? all : all.filter { !VersionText.isPrerelease($0.version) }
-        return Array(filtered.prefix(3))
+        return viewModel.getVersions(for: app)
     }
     
     var body: some View {

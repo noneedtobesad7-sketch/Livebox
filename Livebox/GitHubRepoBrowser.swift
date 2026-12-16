@@ -984,11 +984,6 @@ struct GitHubRepoView: View {
         for (bundleID, bound) in provenance.sources where bound.ref == ref {
             GitHubProvenanceStore.shared.removeBinding(for: bundleID)
         }
-        Task {
-            await BoundSourceFeed.sync(viewModel: viewModel,
-                                       installedApps: downloadManager.installedApps,
-                                       force: true)
-        }
         Logger.shared.log("RepoUnbind: \(record.fullName)")
     }
 
@@ -1006,11 +1001,6 @@ struct GitHubRepoView: View {
         GitHubProvenanceStore.shared.setRef(ref, state: .confirmed, confidence: .manual, for: bundleID)
         GitHubProvenanceStore.shared.setAppName(record.name, for: bundleID)
         Logger.shared.log("RepoBind(manual): \(bundleID) -> \(record.fullName)")
-        Task {
-            await BoundSourceFeed.sync(viewModel: viewModel,
-                                       installedApps: downloadManager.installedApps,
-                                       force: true)
-        }
         NotificationManager.shared.show(
             title: L10n.t("已绑定", "Bound"),
             message: "\(record.name) → \(bundleID)",

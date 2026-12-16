@@ -329,7 +329,6 @@ struct ContentView: View {
         viewModel.checkForUpdates(installedApps: downloadManager.installedApps)
         await GitHubSourceCenter.shared.refresh(installedApps: downloadManager.installedApps,
                                                 storeApps: viewModel.displayApps)
-        await BoundSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps)
     }
     func checkForPickerFailure(isPresented: Bool) {
         if !isPresented {
@@ -438,10 +437,9 @@ struct StoreView: View {
 
     /// Source picker shows the user's own sources; the two local feeds are their own buttons.
     private var shownApps: [AppItem] {
-        let feedName = BoundSourceFeed.displayName
-        let externalName = ExternalSourceFeed.displayName
+        let legacyFeedNames: Set<String> = ["我的绑定", "My Bindings", "我的外链", "My external links"]
         return viewModel.filteredApps.filter {
-            $0.sourceRepoName != feedName && $0.sourceRepoName != externalName
+            !legacyFeedNames.contains($0.sourceRepoName ?? "")
         }
     }
 
@@ -566,11 +564,6 @@ struct StoreView: View {
             .contentMargins(.bottom, 96, for: .scrollContent)
             .refreshable {
                 await viewModel.fetchAllRepos()
-                // A raw re-fetch of the bound feed used to surface duplicate entries from an old
-                // feed file; rebuild it from the bindings so the list always stays unique.
-                await BoundSourceFeed.sync(viewModel: viewModel,
-                                           installedApps: downloadManager.installedApps,
-                                           force: true)
                 SourceRefresh.markFetched()
             }
     }
@@ -2002,7 +1995,6 @@ struct SettingsView: View {
     /// Downloaded ipas, backups and snapshots are intentionally left alone.
     private func performFullReset() {
         GitHubProvenanceStore.shared.removeAll()
-        ExternalLinkStore.shared.removeAll()
         GitHubSourceCenter.shared.resetAll()
         RemoteImageCache.shared.removeAll()
         RepoLibraryStore.shared.removeAll()
@@ -2028,7 +2020,6 @@ struct SettingsView: View {
         Logger.shared.log("Reset: sources, repos, bindings, saved links, caches and settings cleared")
         Task {
             await viewModel.fetchAllRepos()
-            await BoundSourceFeed.sync(viewModel: viewModel, installedApps: dm.installedApps, force: true)
         }
         NotificationManager.shared.show(
             title: L10n.t("已重置", "Reset"),
@@ -2415,7 +2406,6 @@ struct RepoManagementView: View {
     private var fileSourceRepos: [SavedRepo] {
         displayedRepos.filter { !isBoundFeed($0) && !isExternalFeed($0) }
     }
-    private var boundRepos: [SavedRepo] { displayedRepos.filter { isBoundFeed($0) } }
     private struct BoundItem: Identifiable {
         let id: String
         let bound: BoundSource
@@ -2526,11 +2516,6 @@ struct RepoManagementView: View {
                 get: { provenance.sources[bundleID]?.state == .confirmed },
                 set: { on in
                     provenance.setState(on ? .confirmed : .ignored, for: bundleID)
-                    Task {
-                        await BoundSourceFeed.sync(viewModel: viewModel,
-                                                   installedApps: dm.installedApps,
-                                                   force: true)
-                    }
                 }
             )).labelsHidden().fixedSize()
         }
@@ -2577,25 +2562,12 @@ struct RepoManagementView: View {
 
     private func unbind(_ bundleID: String) {
         provenance.removeBinding(for: bundleID)
-        Task {
-            await BoundSourceFeed.sync(viewModel: viewModel, installedApps: dm.installedApps, force: true)
-        }
     }
 
     private var fileSourceSummary: String {
         let sources = fileSourceRepos.reduce(0) { $0 + $1.totalRepoCount }
         let apps = fileSourceRepos.reduce(0) { $0 + appCount(of: $1) }
         return L10n.t("\(sources) 个源 · \(apps) 个应用", "\(sources) sources · \(apps) apps")
-    }
-
-    private var boundFeedPath: String? {
-        guard let url = boundRepos.compactMap({ $0.url }).first else { return nil }
-        return "file://" + url.path
-    }
-
-    private var externalFeedPath: String {
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        return "file://" + dir.appendingPathComponent("external_feed.json").path
     }
 
     private func emptyRow(_ text: String) -> some View {
@@ -2655,8 +2627,7 @@ struct RepoManagementView: View {
                 } header: {
                     SourceGroupHeader(
                         title: L10n.t("我的绑定", "My bindings"),
-                        summary: L10n.t("\(boundSources.count) 个应用", "\(boundSources.count) apps"),
-                        path: boundFeedPath
+                        summary: L10n.t("\(boundSources.count) 个应用", "\(boundSources.count) apps")
                     )
                 }
                 Section {
@@ -3177,25 +3148,6 @@ struct ManualSourceSheet: View {
     @State private var isPreviewing = false
     @State private var previewError: String = ""
     @State private var lastSlug: String = ""
-    @State private var externalURL: String = ""
-    @State private var externalHead: ExternalLinkChecker.HeadInfo? = nil
-    @State private var externalChecking = false
-    @State private var externalError = ""
-    @State private var bindMode: BindMode = .github
-
-    enum BindMode: Equatable {
-        case github
-        case external
-    }
-
-    private var externalURLCandidate: URL? {
-        let trimmed = externalURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https",
-              url.path.lowercased().hasSuffix(".ipa") else { return nil }
-        return url
-    }
-    
     private var parsedRef: GitHubSourceRef? {
         GitHubLink.parseLoose(link)
     }
@@ -3203,7 +3155,6 @@ struct ManualSourceSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                if bindMode == .github {
                     Section {
                         TextField("https://github.com/owner/repo", text: $link)
                             .autocorrectionDisabled()
@@ -3259,52 +3210,6 @@ struct ManualSourceSheet: View {
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
-                } else {
-                    Section {
-                        TextField("https://example.com/app.ipa", text: $externalURL)
-                            .autocorrectionDisabled()
-                            .textInputAutocapitalization(.never)
-                            .keyboardType(.URL)
-                        if externalChecking {
-                            HStack(spacing: 8) {
-                                ProgressView()
-                                Text(L10n.t("检查链接…", "Checking the link…"))
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                            }
-                        } else if !externalError.isEmpty {
-                            Text(externalError)
-                                .font(.caption)
-                                .foregroundColor(.orange)
-                        } else if let head = externalHead {
-                            if let size = head.size {
-                                Text(L10n.t("文件大小：\(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))",
-                                            "Size: \(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))"))
-                                    .font(.caption)
-                            }
-                            Text(L10n.t("最后修改：\(head.lastModified ?? "-")", "Last-Modified: \(head.lastModified ?? "-")"))
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                            Text(L10n.t("可解析版本：\(ExternalLinkChecker.version(from: externalURL) ?? L10n.t("未知", "unknown"))",
-                                        "Version in file name: \(ExternalLinkChecker.version(from: externalURL) ?? "-")"))
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                    }
-
-                    Section {
-                        Text(L10n.t("直链只能检测同一个 URL 上的文件是否变化。如果作者换文件名发版，这里发现不了。需要版本发现请尝试更换直链，或者自行下载。",
-                                    "A direct link can only detect changes to the same URL. If the author ships under a new file name, this cannot see it. Try another link or download it yourself."))
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                        if center.confirmedSlug(for: app.bundleID) != nil {
-                            Text(L10n.t("这个 App 已用 GitHub 绑定，外链只在 GitHub 检查失败时作为兜底。",
-                                        "This app is already bound to GitHub; the external link is only a fallback."))
-                                .font(.caption2)
-                                .foregroundColor(.orange)
-                        }
-                    }
-                }
             }
             .navigationTitle(L10n.t("手动绑定", "Manual binding"))
             .navigationBarTitleDisplayMode(.inline)
@@ -3330,63 +3235,6 @@ struct ManualSourceSheet: View {
                     Task { await refreshPreview() }
                 }
             }
-            .onChange(of: externalURL) { _ in
-                externalHead = nil
-                externalError = ""
-                Task {
-                    try? await Task.sleep(nanoseconds: 600_000_000)
-                    if Task.isCancelled { return }
-                    await refreshExternalHead()
-                }
-            }
-        }
-    }
-
-    private func bindModeButton(_ mode: BindMode, _ title: String) -> some View {
-        Button {
-            bindMode = mode
-        } label: {
-            Text(title)
-                .font(.subheadline.weight(bindMode == mode ? .semibold : .regular))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 7)
-                .background(bindMode == mode
-                            ? Color.accentColor.opacity(0.18)
-                            : Color(uiColor: .secondarySystemBackground))
-                .foregroundColor(bindMode == mode ? Color.accentColor : Color.primary)
-                .clipShape(Capsule())
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func refreshExternalHead() async {
-        guard let url = externalURLCandidate else {
-            externalHead = nil
-            externalError = ""
-            return
-        }
-        externalChecking = true
-        defer { externalChecking = false }
-        let info = await ExternalLinkChecker.head(url.absoluteString)
-        guard !Task.isCancelled else { return }
-        if info.ok {
-            externalHead = info
-            externalError = ""
-        } else {
-            externalHead = nil
-            externalError = L10n.t("链接无法访问（HTTP \(info.status)）", "The link is unreachable (HTTP \(info.status))")
-        }
-    }
-
-    private func bindExternal() {
-        guard let url = externalURLCandidate else { return }
-        ExternalLinkStore.shared.bind(bundleID: app.bundleID,
-                                      appName: app.name,
-                                      url: url.absoluteString,
-                                      version: ExternalLinkChecker.version(from: url.absoluteString))
-        Task {
-            await ExternalSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps)
-            dismiss()
         }
     }
 
