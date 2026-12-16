@@ -855,7 +855,6 @@ struct GitHubRepoView: View {
                 }
             } else {
                 List {
-                    TabResetTopRow(id: "reposTop")
                     ForEach(model.results) { repo in
                         Button {
                             detail = repo
@@ -872,6 +871,7 @@ struct GitHubRepoView: View {
                         .listRowInsets(EdgeInsets())
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
+                        .id(repo.id)
                     }
                     if model.hasMore {
                         Button {
@@ -913,7 +913,6 @@ struct GitHubRepoView: View {
                 }
             } else {
                 List {
-                    TabResetTopRow(id: "reposTop")
                     ForEach(records) { record in
                         Button {
                             if let repo = makeSummary(from: record) {
@@ -923,6 +922,7 @@ struct GitHubRepoView: View {
                             repoRow(record)
                         }
                         .buttonStyle(.plain)
+                        .id(record.fullName)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
                         .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -984,21 +984,25 @@ struct GitHubRepoView: View {
 
     private func handleRepoReset(proxy: ScrollViewProxy) {
         if repoListScrolled {
-            withAnimation { proxy.scrollTo("reposTop", anchor: .top) }
+            if model.listMode == .search, let first = model.results.first {
+                withAnimation { proxy.scrollTo(first.id, anchor: .top) }
+            } else if let first = filteredLibrary.first {
+                withAnimation { proxy.scrollTo(first.fullName, anchor: .top) }
+            }
             repoListScrolled = false
             return
         }
         if selectedTag != nil {
             withAnimation { selectedTag = nil }
-            if model.listMode != .library {
-                model.listMode = .library
-                model.results = []
-            }
-            return
-        }
-        if model.listMode != .library {
             model.listMode = .library
             model.results = []
+            return
+        }
+        // Back to the main repo page: neither "My repos" nor any tag selected.
+        if model.listMode == .library {
+            withAnimation { model.listMode = .search }
+            model.results = []
+            return
         }
         guard !model.appName.isEmpty || !model.repoName.isEmpty || !model.author.isEmpty
             || model.tag != nil || model.onlyIPA || model.sort != .best else { return }
@@ -1008,6 +1012,7 @@ struct GitHubRepoView: View {
         model.tag = nil
         model.onlyIPA = false
         model.sort = .best
+        model.results = []
     }
 
     private func isBound(_ record: RepoRecord) -> Bool {

@@ -387,7 +387,6 @@ struct StoreView: View {
     @State private var storeDetailTarget: AppItem?
     @State private var storeListScrolled = false
     @ObservedObject private var tabReset = TabResetCenter.shared
-    @ObservedObject private var boundProvenance = GitHubProvenanceStore.shared
 
     private func isFeed(_ repo: SavedRepo) -> Bool {
         repo.url?.lastPathComponent == "bound_feed.json"
@@ -424,11 +423,18 @@ struct StoreView: View {
 
     /// Source picker shows the user's own sources; the two local feeds are their own buttons.
     private var shownApps: [AppItem] {
-        let legacyFeedNames: Set<String> = ["我的绑定", "My Bindings", "我的外链", "My external links"]
+        // Only apps that come from one of the user's enabled source files; legacy local feeds
+        // (bound/external feeds) are never shown, and bindings have nothing to do with the Store.
+        let sourceNames = Set(viewModel.getEnabledLeafRepos()
+            .filter { repo in
+                guard let url = repo.url else { return true }
+                let last = url.lastPathComponent
+                return last != "bound_feed.json" && last != "external_feed.json"
+            }
+            .map { $0.name })
         return viewModel.filteredApps.filter { app in
-            guard !legacyFeedNames.contains(app.sourceRepoName ?? "") else { return false }
-            // Bound apps live in Apps › Bound; the Store only shows unbound source apps.
-            return boundProvenance.confirmedSource(for: app.bundleIdentifier) == nil
+            guard let source = app.sourceRepoName else { return false }
+            return sourceNames.contains(source)
         }
     }
 
@@ -509,7 +515,6 @@ struct StoreView: View {
     private var listBody: some View {
         ScrollViewReader { proxy in
         List {
-                TabResetTopRow(id: "storeTop")
                 if viewModel.isLoading && viewModel.fetchTotal > 0 {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Updating Repositories...")
@@ -548,6 +553,7 @@ struct StoreView: View {
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
+                    .id(app.id)
                 }
             }
             .listStyle(.plain)
@@ -563,7 +569,9 @@ struct StoreView: View {
 
     private func handleStoreTabReset(proxy: ScrollViewProxy) {
         if storeListScrolled {
-            withAnimation { proxy.scrollTo("storeTop", anchor: .top) }
+            if let first = shownApps.first {
+                withAnimation { proxy.scrollTo(first.id, anchor: .top) }
+            }
             storeListScrolled = false
             return
         }
@@ -1094,10 +1102,10 @@ struct DirectDownloadView: View {
                     .padding(.bottom, 4)
             ScrollViewReader { proxy in
             List {
-                TabResetTopRow(id: "downloadTop")
                 Section {
                     TextField("https://example.com/app.ipa", text: $urlString)
                         .textInputAutocapitalization(.never).keyboardType(.URL).autocorrectionDisabled()
+                        .id("downloadTop")
                     Button("Download") {
                         let s = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
                         let final = (!s.lowercased().hasPrefix("http") ? "https://" + s : s)
@@ -1570,8 +1578,6 @@ struct FileRow: View {
 }
 
 struct SettingsView: View {
-    @AppStorage("kSourceRefreshDays") private var sourceRefreshDays: Int = 1
-    @AppStorage("kBoundFeedRefreshDays") private var boundFeedRefreshDays: Int = 1
     @AppStorage("kFileLevelUpdate") private var fileLevelUpdateEnabled = false
     @ObservedObject private var cacheManager = CacheManager.shared
     @ObservedObject private var tabReset = TabResetCenter.shared
@@ -1645,7 +1651,6 @@ struct SettingsView: View {
                     .padding(.bottom, 4)
             ScrollViewReader { proxy in
             List {
-                TabResetTopRow(id: "settingsTop")
                 appearanceSection
                 directoriesSection
         runtimeSection
@@ -1765,6 +1770,7 @@ struct SettingsView: View {
                         Text("简体中文").tag("zh-Hans")
                         Text("English").tag("en")
                     }
+                    .id("settingsTop")
                     Picker("Theme", selection: $appTheme) {
                         Text("Follow System").tag("system")
                         Text("Light").tag("light")
@@ -2130,28 +2136,14 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var repositoriesSection: some View {
-                Section(L10n.t("IPA源", "IPA sources")) {
-                    NavigationLink(L10n.t("管理源", "Manage sources")) { RepoManagementView(viewModel: viewModel, parentID: nil) }
+                Section(L10n.t("IPA来源", "IPA Sources")) {
+                    NavigationLink(L10n.t("管理来源", "Manage sources")) { RepoManagementView(viewModel: viewModel, parentID: nil) }
                         .id("secSources")
-                    Picker("Sort Repos By", selection: $viewModel.repoSortOrder) {
+                    Picker(L10n.t("来源排序", "Sort sources"), selection: $viewModel.repoSortOrder) {
                         ForEach(RepoSortOption.allCases) { option in
                             Text(SettingsView.repoSortLabel(option)).tag(option)
                         }
                     }
-                    Picker(L10n.t("刷新频率 · 我的源文件", "Refresh · my sources"), selection: $sourceRefreshDays) {
-                        Text(L10n.t("1 天", "Every 1 day")).tag(1)
-                        Text(L10n.t("2 天", "Every 2 days")).tag(2)
-                        Text(L10n.t("3 天", "Every 3 days")).tag(3)
-                    }
-                    Picker(L10n.t("刷新频率 · 我的绑定", "Refresh · my bindings"), selection: $boundFeedRefreshDays) {
-                        Text(L10n.t("1 天", "Every 1 day")).tag(1)
-                        Text(L10n.t("2 天", "Every 2 days")).tag(2)
-                        Text(L10n.t("3 天", "Every 3 days")).tag(3)
-                    }
-                    Text(L10n.t("商店的源 JSON 多久重新下载一次；下拉刷新不受此限制。",
-                                "How often the store re-downloads its repository JSON. Pull to refresh ignores this."))
-                        .font(.caption)
-                        .foregroundColor(.secondary)
                 }
     }
 
@@ -2361,10 +2353,10 @@ struct LicensesView: View {
     var body: some View {
         ScrollViewReader { proxy in
         List {
-            TabResetTopRow(id: "licensesTop")
             Section("Livebox") {
                 Text("MIT License · Copyright (c) 2025 Alexey Olendor")
                     .font(.footnote)
+                    .id("licensesTop")
                 Text(L10n.t("Livebox 基于 LBox（MIT）继续开发。", "Livebox is a continuation of LBox (MIT)."))
                     .font(.caption)
                     .foregroundColor(.secondary)
@@ -2451,6 +2443,7 @@ struct RepoManagementView: View {
     @ObservedObject var viewModel: AppStoreViewModel; let parentID: String?
     @ObservedObject private var bookmarkStore = URLBookmarkStore.shared
     @ObservedObject private var provenance = GitHubProvenanceStore.shared
+    @ObservedObject private var library = RepoLibraryStore.shared
     @EnvironmentObject private var dm: DownloadManager
     @State private var showAdd = false; @State private var showCopyAlert = false; @State private var pendingCopyRepo: SavedRepo? = nil; @State private var copyMode: CopyMode = .json
     @State private var showRenameAlert = false; @State private var renameText = ""; @State private var pendingRenameRepo: SavedRepo? = nil; @State private var showMoveSheet = false; @State private var pendingMoveRepo: SavedRepo? = nil
@@ -2489,6 +2482,33 @@ struct RepoManagementView: View {
                     .localizedCaseInsensitiveCompare(rhs.value.appName ?? rhs.key) == .orderedAscending
             }
             .map { BoundItem(id: $0.key, bound: $0.value) }
+    }
+
+    private var libraryRecords: [RepoRecord] {
+        var seen = Set<String>()
+        var out: [RepoRecord] = []
+        for record in library.mine + library.followed where !seen.contains(record.fullName) {
+            seen.insert(record.fullName)
+            out.append(record)
+        }
+        return out
+    }
+
+    @ViewBuilder
+    private func libraryRow(_ record: RepoRecord) -> some View {
+        HStack(spacing: 10) {
+            CachedImage(urlString: RepoIconResolver.shared.icon(for: record)) {
+                Image(systemName: "shippingbox").foregroundColor(.secondary)
+            }
+            .frame(width: 30, height: 30)
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(record.name).lineLimit(1)
+                Text(record.fullName).font(.caption).foregroundColor(.secondary).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(height: rowHeight)
     }
 
     private var allBookmarks: [URLBookmark] {
@@ -2656,8 +2676,30 @@ struct RepoManagementView: View {
     var body: some View {
         ScrollViewReader { proxy in
         List {
-            TabResetTopRow(id: "manageTop")
             if parentID == nil {
+                Section {
+                    ScrollView(.vertical, showsIndicators: true) {
+                        LazyVStack(spacing: 0) {
+                            if libraryRecords.isEmpty {
+                                emptyRow(L10n.t("我的仓库还是空的", "No repos yet"))
+                            } else {
+                                ForEach(libraryRecords) { record in
+                                    editable(onDelete: { library.remove(record) }) {
+                                        libraryRow(record)
+                                    }
+                                }
+                            }
+                        }
+                        .padding(.trailing, 8)
+                    }
+                    .frame(height: listHeight(libraryRecords.count))
+                    .id("manageTop")
+                } header: {
+                    SourceGroupHeader(
+                        title: L10n.t("我的仓库", "My repos"),
+                        summary: L10n.t("\(libraryRecords.count) 个仓库", "\(libraryRecords.count) repos")
+                    )
+                }
                 Section {
                     ScrollView(.vertical, showsIndicators: true) {
                         LazyVStack(spacing: 0) {
@@ -2738,7 +2780,7 @@ struct RepoManagementView: View {
         }
         .trackVerticalScroll($manageListScrolled)
         .onChange(of: tabReset.tick[3]) { _ in handleManageTabReset(proxy: proxy) }
-        .navigationTitle(L10n.t("管理源", "Manage sources"))
+        .navigationTitle(L10n.t("管理来源", "Manage sources"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .navigationBarTrailing) { HStack {
                     if !isReadOnly {
@@ -2780,10 +2822,20 @@ struct AddRepoSheet: View {
     @Environment(\.dismiss) var dismiss
 
     enum Target: String, CaseIterable, Identifiable {
+        case library
         case sources
         case bindings
         case links
         var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .library: return L10n.t("我的仓库", "My repos")
+            case .sources: return L10n.t("我的源文件", "My sources")
+            case .bindings: return L10n.t("我的绑定", "My bindings")
+            case .links: return L10n.t("我的外链", "My external links")
+            }
+        }
     }
 
     @State private var target: Target = .sources
@@ -2800,6 +2852,8 @@ struct AddRepoSheet: View {
 
     private var saveDisabled: Bool {
         switch target {
+        case .library:
+            return trimmedInput.isEmpty
         case .sources:
             if mode == 0 { return trimmedInput.isEmpty }
             return folderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -2815,16 +2869,40 @@ struct AddRepoSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    Picker("", selection: $target) {
-                        Text(L10n.t("我的源文件", "My sources")).tag(Target.sources)
-                        Text(L10n.t("我的绑定", "My bindings")).tag(Target.bindings)
-                        Text(L10n.t("我的外链", "My external links")).tag(Target.links)
+                    HStack(spacing: 6) {
+                        ForEach(Target.allCases) { option in
+                            Button {
+                                target = option
+                            } label: {
+                                MarqueeText(text: option.title, selected: target == option)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 8)
+                                    .frame(maxWidth: .infinity)
+                                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(target == option
+                                              ? Color.accentColor.opacity(0.18)
+                                              : Color(uiColor: .secondarySystemBackground)))
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
+                    .listRowInsets(EdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8))
                 }
 
                 switch target {
+                case .library:
+                    Section(header: Text(L10n.t("GitHub 仓库", "GitHub repos"))) {
+                        TextEditor(text: $textInput).frame(height: 150).autocorrectionDisabled().textInputAutocapitalization(.never)
+                        Button("Paste from Clipboard") {
+                            if let s = UIPasteboard.general.string { textInput = s }
+                        }
+                    }
+                    Section {
+                        Text(L10n.t("每行一个仓库链接或 owner/repo，添加到「我的仓库」。",
+                                    "One repo link or owner/repo per line; adds to My repos."))
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
                 case .sources:
                     Picker("Add", selection: $mode) {
                         Text("Sources").tag(0)
@@ -2867,7 +2945,7 @@ struct AddRepoSheet: View {
                             .keyboardType(.URL)
                     }
                     Section {
-                        Text(L10n.t("输入外链即可添加，不需要 bundle ID；会出现在下载管理 › 外链收藏，以及设置 › 管理源 › 我的外链。",
+                        Text(L10n.t("输入外链即可添加，不需要 bundle ID；会出现在下载管理 › 外链收藏，以及设置 › 管理来源 › 我的外链。",
                                     "Enter any link to add it (no bundle ID needed); it shows up under Downloads › Saved links and Settings › Manage sources › My external links."))
                             .font(.caption)
                             .foregroundColor(.secondary)
@@ -2893,6 +2971,18 @@ struct AddRepoSheet: View {
 
     private func save() {
         switch target {
+        case .library:
+            for line in textInput.components(separatedBy: .newlines) {
+                let item = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !item.isEmpty, let ref = GitHubLink.parseLoose(item) else { continue }
+                RepoLibraryStore.shared.addMine(RepoRecord(fullName: "\(ref.owner)/\(ref.repo)",
+                                                            name: ref.repo,
+                                                            owner: ref.owner,
+                                                            avatarURL: nil,
+                                                            description: nil,
+                                                            stars: 0,
+                                                            topics: nil))
+            }
         case .sources:
             if mode == 0 {
                 let lines = textInput.components(separatedBy: .newlines)
@@ -3396,21 +3486,40 @@ final class TabResetCenter: ObservableObject {
     func isSettingsSubpageTop(_ token: UUID) -> Bool { settingsTopToken == token }
 }
 
-/// Marks a list as scrolled after a real vertical drag, so a tab re-tap only spends a step on
-/// scroll-to-top when there is something to scroll back.
+/// Marks a list as scrolled when its content is actually away from the top, so a tab re-tap only
+/// spends a step on scroll-to-top when there is something to scroll back.
 struct VerticalScrollTracker: ViewModifier {
     @Binding var scrolled: Bool
 
+    @ViewBuilder
     func body(content: Content) -> some View {
-        content.simultaneousGesture(
-            DragGesture(minimumDistance: 15)
-                .onEnded { value in
-                    if abs(value.translation.height) > 20,
-                       abs(value.translation.height) > abs(value.translation.width) {
-                        scrolled = true
-                    }
+        if #available(iOS 18.0, *) {
+            content
+                .onScrollGeometryChange(for: Bool.self) { geometry in
+                    geometry.contentOffset.y + geometry.contentInsets.top > 4
+                } action: { _, isScrolled in
+                    scrolled = isScrolled
                 }
-        )
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 15)
+                        .onEnded { value in
+                            if abs(value.translation.height) > 20,
+                               abs(value.translation.height) > abs(value.translation.width) {
+                                scrolled = true
+                            }
+                        }
+                )
+        } else {
+            content.simultaneousGesture(
+                DragGesture(minimumDistance: 15)
+                    .onEnded { value in
+                        if abs(value.translation.height) > 20,
+                           abs(value.translation.height) > abs(value.translation.width) {
+                            scrolled = true
+                        }
+                    }
+            )
+        }
     }
 }
 
@@ -3420,15 +3529,49 @@ extension View {
     }
 }
 
-/// Zero-height first row in a List that ScrollViewReader can scroll to.
-struct TabResetTopRow: View {
-    let id: String
+// MARK: - Marquee text
+
+private struct MarqueeWidthKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+/// Single-line text that scrolls horizontally when it does not fit its container (news-ticker
+/// style), so long localized tab titles stay readable.
+struct MarqueeText: View {
+    let text: String
+    var selected: Bool = false
+    @State private var textWidth: CGFloat = 0
+    @State private var animate = false
+
     var body: some View {
-        Color.clear
-            .frame(height: 0)
-            .id(id)
-            .listRowInsets(EdgeInsets())
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
+        GeometryReader { geo in
+            let overflow = max(0, textWidth - geo.size.width + 4)
+            Text(text)
+                .font(.subheadline.weight(selected ? .semibold : .regular))
+                .foregroundColor(selected ? Color.accentColor : Color.primary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .background(
+                    GeometryReader { proxy in
+                        Color.clear.preference(key: MarqueeWidthKey.self, value: proxy.size.width)
+                    }
+                )
+                .offset(x: animate && overflow > 0 ? -overflow : 0)
+                .frame(width: geo.size.width, alignment: .leading)
+                .clipped()
+                .onPreferenceChange(MarqueeWidthKey.self) { width in
+                    textWidth = width
+                    let over = max(0, width - geo.size.width + 4)
+                    if over > 0, !animate {
+                        withAnimation(.linear(duration: max(1.2, Double(over) / 28)).repeatForever(autoreverses: true)) {
+                            animate = true
+                        }
+                    } else if over <= 0 {
+                        animate = false
+                    }
+                }
+        }
+        .frame(height: 20)
     }
 }

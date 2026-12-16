@@ -130,7 +130,7 @@ Livebox itself is a guest running inside LiveContainer, so the UI and the instal
    - **LiveContainer folder**: LC's data folder (Livebox hands ipas to it for installation)
    - **Storage root**: a folder you can find
 4. Four paths are shown once picked: downloads, latest, backups, snapshots.
-5. Check the built-in sources or add your own in Settings › IPA sources; search and bind GitHub repos from the Repos tab, or bind from My Apps.
+5. Check the built-in sources or add your own in Settings › IPA Sources; search and bind GitHub repos from the Repos tab, or bind from My Apps.
 
 ## Multitask and file-level install
 

@@ -120,14 +120,14 @@ struct DebugLogView: View {
             .reversed()
         ScrollViewReader { proxy in
         List {
-            TabResetTopRow(id: "logsTop")
             if lines.isEmpty {
                 Text(L10n.t("暂无日志", "No logs yet"))
                     .font(.system(.caption, design: .monospaced))
             } else {
-                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
                     Text(String(line))
                         .font(.system(.caption, design: .monospaced))
+                        .id(index)
                 }
             }
         }
@@ -135,7 +135,9 @@ struct DebugLogView: View {
         .onChange(of: tabReset.tick[3]) { _ in
             guard TabResetCenter.shared.isSettingsSubpageTop(subpageToken) else { return }
             if logListScrolled {
-                withAnimation { proxy.scrollTo("logsTop", anchor: .top) }
+                if !logger.logs.isEmpty {
+                    withAnimation { proxy.scrollTo(0, anchor: .top) }
+                }
                 logListScrolled = false
             } else {
                 dismiss()

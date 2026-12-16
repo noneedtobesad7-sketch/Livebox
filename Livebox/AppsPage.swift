@@ -621,21 +621,18 @@ struct InstalledAppsView: View {
             Spacer()
         } else if filter == .all {
             ScrollView {
-                VStack(spacing: 0) {
-                    Color.clear.frame(height: 0).id("appsTop")
-                    LazyVGrid(columns: columns, spacing: 24) {
-                        ForEach(shownApps) { app in
-                            InstalledAppItem(app: app, selectedTab: $selectedTab, viewModel: viewModel)
-                        }
+                LazyVGrid(columns: columns, spacing: 24) {
+                    ForEach(shownApps) { app in
+                        InstalledAppItem(app: app, selectedTab: $selectedTab, viewModel: viewModel)
+                            .id(app.bundleID)
                     }
-                    .padding()
                 }
+                .padding()
             }
             .refreshable { await pullRefresh() }
             .trackVerticalScroll($appsListScrolled)
         } else {
             List {
-                TabResetTopRow(id: "appsTop")
                 ForEach(shownApps) { app in
                     InstalledAppRow(
                         app: app,
@@ -679,6 +676,7 @@ struct InstalledAppsView: View {
                             .tint(.red)
                         }
                     }
+                    .id(app.bundleID)
                 }
             }
             .listStyle(.plain)
@@ -689,7 +687,9 @@ struct InstalledAppsView: View {
 
     private func handleAppsTabReset(proxy: ScrollViewProxy) {
         if appsListScrolled {
-            withAnimation { proxy.scrollTo("appsTop", anchor: .top) }
+            if let first = shownApps.first {
+                withAnimation { proxy.scrollTo(first.bundleID, anchor: .top) }
+            }
             appsListScrolled = false
             return
         }
