@@ -3568,3 +3568,81 @@ struct MarqueeText: View {
         }
     }
 }
+
+// MARK: - List scroll handle
+
+/// Reads/writes the underlying UIScrollView of a SwiftUI List/ScrollView so tab-reset can
+/// accurately tell whether the list is scrolled and scroll it to the real top (including section
+/// headers), without adding placeholder rows that shift the content down.
+@MainActor
+final class ListScrollHandle: ObservableObject {
+    weak var scrollView: UIScrollView?
+
+    func isScrolled() -> Bool {
+        guard let sv = scrollView else { return false }
+        return sv.contentOffset.y + sv.adjustedContentInset.top > 4
+    }
+
+    func scrollToTop() {
+        guard let sv = scrollView else { return }
+        let top = CGPoint(x: -sv.adjustedContentInset.left, y: -sv.adjustedContentInset.top)
+        sv.setContentOffset(top, animated: true)
+    }
+}
+
+struct ListScrollProbe: UIViewRepresentable {
+    let handle: ListScrollHandle
+
+    func makeUIView(context: Context) -> ProbeView {
+        let view = ProbeView()
+        view.handle = handle
+        return view
+    }
+
+    func updateUIView(_ uiView: ProbeView, context: Context) {
+        uiView.handle = handle
+        uiView.resolveScrollView()
+    }
+
+    final class ProbeView: UIView {
+        weak var handle: ListScrollHandle?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            resolveScrollView()
+            // The hosting scroll view may be attached a moment after the probe gets a window.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                self?.resolveScrollView()
+            }
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            resolveScrollView()
+        }
+
+        func resolveScrollView() {
+            guard let window, bounds.width > 0, bounds.height > 0 else { return }
+            let point = convert(CGPoint(x: bounds.midX, y: bounds.midY), to: window)
+            var best: UIScrollView?
+            var bestArea: CGFloat = 0
+            func walk(_ view: UIView) {
+                if let sv = view as? UIScrollView {
+                    let rect = sv.convert(sv.bounds, to: window)
+                    if rect.contains(point) {
+                        let area = rect.width * rect.height
+                        // The list/scroll container is the largest scroll view under the point;
+                        // avoids picking small nested scroll views inside rows.
+                        if area > bestArea {
+                            bestArea = area
+                            best = sv
+                        }
+                    }
+                }
+                for sub in view.subviews { walk(sub) }
+            }
+            walk(window)
+            if let best { handle?.scrollView = best }
+        }
+    }
+}
