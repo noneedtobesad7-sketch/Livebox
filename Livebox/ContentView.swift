@@ -7,26 +7,16 @@ struct ContentView: View {
     @StateObject private var downloadManager = DownloadManager()
     @Environment(\.scenePhase) private var scenePhase
     @State private var selectedTab: Int = 4
-    @State private var tabResetTokens: [Int: Int] = [:]
-    @State private var tabStage: [Int: Bool] = [:]
-
-    /// Re-tapping the current tab first rebuilds the tab's list (closes open swipe actions and
-    /// scrolls back to the top); tapping again rebuilds the whole tab (filters, search, ...).
+    /// Re-tapping the current tab sends one tick; each tab decides its own next
+    /// "back to normal" step (scroll top -> clear filter -> reset state).
     private var tabSelection: Binding<Int> {
         Binding(
             get: { selectedTab },
             set: { newValue in
                 if newValue == selectedTab {
-                    if tabStage[newValue] == true {
-                        tabStage[newValue] = false
-                        tabResetTokens[newValue, default: 0] += 1
-                    } else {
-                        tabStage[newValue] = true
-                        TabResetCenter.shared.inner[newValue, default: 0] += 1
-                    }
+                    TabResetCenter.shared.requestReset(tab: newValue)
                 } else {
                     selectedTab = newValue
-                    tabStage[newValue] = false
                 }
             }
         )
@@ -194,23 +184,18 @@ struct ContentView: View {
     var mainTabView: some View {
         TabView(selection: tabSelection) {
             GitHubRepoView(viewModel: viewModel)
-                .id(tabResetTokens[4] ?? 0)
                 .tabItem { Label(L10n.t("仓库", "Repos"), systemImage: "tray.full") }
                 .tag(4)
             StoreView(viewModel: viewModel)
-                .id(tabResetTokens[0] ?? 0)
                 .tabItem { Label("Store", systemImage: "bag") }
                 .tag(0)
             InstalledAppsView(selectedTab: $selectedTab, viewModel: viewModel)
-                .id(tabResetTokens[1] ?? 0)
                 .tabItem { Label("Apps", systemImage: "square.grid.2x2") }
                 .tag(1)
             DirectDownloadView(viewModel: viewModel)
-                .id(tabResetTokens[2] ?? 0)
                 .tabItem { Label("Download", systemImage: "arrow.down.circle") }
                 .tag(2)
             SettingsView(viewModel: viewModel)
-                .id(tabResetTokens[3] ?? 0)
                 .tabItem { Label("Settings", systemImage: "gear") }
                 .tag(3)
         }
@@ -400,7 +385,9 @@ struct StoreView: View {
     @ObservedObject var viewModel: AppStoreViewModel
     @EnvironmentObject var downloadManager: DownloadManager
     @State private var storeDetailTarget: AppItem?
+    @State private var storeListScrolled = false
     @ObservedObject private var tabReset = TabResetCenter.shared
+    @ObservedObject private var boundProvenance = GitHubProvenanceStore.shared
 
     private func isFeed(_ repo: SavedRepo) -> Bool {
         repo.url?.lastPathComponent == "bound_feed.json"
@@ -438,8 +425,10 @@ struct StoreView: View {
     /// Source picker shows the user's own sources; the two local feeds are their own buttons.
     private var shownApps: [AppItem] {
         let legacyFeedNames: Set<String> = ["我的绑定", "My Bindings", "我的外链", "My external links"]
-        return viewModel.filteredApps.filter {
-            !legacyFeedNames.contains($0.sourceRepoName ?? "")
+        return viewModel.filteredApps.filter { app in
+            guard !legacyFeedNames.contains(app.sourceRepoName ?? "") else { return false }
+            // Bound apps live in Apps › Bound; the Store only shows unbound source apps.
+            return boundProvenance.confirmedSource(for: app.bundleIdentifier) == nil
         }
     }
 
@@ -509,7 +498,6 @@ struct StoreView: View {
                 }
             }
 
-            .id(tabReset.inner[0] ?? 0)
             .navigationDestination(item: $storeDetailTarget) { app in
                 AppDetailView(app: app, viewModel: viewModel)
             }
@@ -519,7 +507,9 @@ struct StoreView: View {
     /// One rounded card per row, no system grouped background: that removes the double
     /// block that used to overlap at the top of the list.
     private var listBody: some View {
+        ScrollViewReader { proxy in
         List {
+                TabResetTopRow(id: "storeTop")
                 if viewModel.isLoading && viewModel.fetchTotal > 0 {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Updating Repositories...")
@@ -566,6 +556,24 @@ struct StoreView: View {
                 await viewModel.fetchAllRepos()
                 SourceRefresh.markFetched()
             }
+            .trackVerticalScroll($storeListScrolled)
+            .onChange(of: tabReset.tick[0]) { _ in handleStoreTabReset(proxy: proxy) }
+        }
+    }
+
+    private func handleStoreTabReset(proxy: ScrollViewProxy) {
+        if storeListScrolled {
+            withAnimation { proxy.scrollTo("storeTop", anchor: .top) }
+            storeListScrolled = false
+            return
+        }
+        if viewModel.selectedRepoID != nil {
+            viewModel.selectedRepoID = nil
+            return
+        }
+        if !viewModel.searchText.isEmpty {
+            viewModel.searchText = ""
+        }
     }
 }
 
@@ -896,6 +904,7 @@ struct DirectDownloadView: View {
     @State private var showAddBookmark = false
     @State private var browsingBookmark: URLBookmark?
     @State private var pendingBookmark: URLBookmark?
+    @State private var downloadListScrolled = false
     @ObservedObject private var tabReset = TabResetCenter.shared
 
     private func stagedShareCopy(_ file: URL) -> URL {
@@ -1050,6 +1059,21 @@ struct DirectDownloadView: View {
         .contentShape(Rectangle())
     }
 
+    private func handleDownloadTabReset(proxy: ScrollViewProxy) {
+        if downloadListScrolled {
+            withAnimation { proxy.scrollTo("downloadTop", anchor: .top) }
+            downloadListScrolled = false
+            return
+        }
+        if fileScope != .downloads {
+            fileScope = .downloads
+            return
+        }
+        if !urlString.isEmpty {
+            urlString = ""
+        }
+    }
+
     private var activeFiles: [URL] {
         switch fileScope {
         case .downloads: return downloadManager.downloadFiles
@@ -1068,7 +1092,9 @@ struct DirectDownloadView: View {
                     .padding(.horizontal)
                     .padding(.top, 4)
                     .padding(.bottom, 4)
+            ScrollViewReader { proxy in
             List {
+                TabResetTopRow(id: "downloadTop")
                 Section {
                     TextField("https://example.com/app.ipa", text: $urlString)
                         .textInputAutocapitalization(.never).keyboardType(.URL).autocorrectionDisabled()
@@ -1231,6 +1257,9 @@ struct DirectDownloadView: View {
                     Text(footerSummary)
                 }
             }
+            .trackVerticalScroll($downloadListScrolled)
+            .onChange(of: tabReset.tick[2]) { _ in handleDownloadTabReset(proxy: proxy) }
+            }
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1240,7 +1269,6 @@ struct DirectDownloadView: View {
                     }
                 }
             }
-            .id(tabReset.inner[2] ?? 0)
             .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.data, .archive]) { result in
                 guard case .success(let url) = result else { return }
                 let name = url.lastPathComponent
@@ -1544,10 +1572,10 @@ struct FileRow: View {
 struct SettingsView: View {
     @AppStorage("kSourceRefreshDays") private var sourceRefreshDays: Int = 1
     @AppStorage("kBoundFeedRefreshDays") private var boundFeedRefreshDays: Int = 1
-    @AppStorage("kStoreIncludePrereleases") private var storeIncludePrereleases = true
     @AppStorage("kFileLevelUpdate") private var fileLevelUpdateEnabled = false
     @ObservedObject private var cacheManager = CacheManager.shared
     @ObservedObject private var tabReset = TabResetCenter.shared
+    @State private var settingsListScrolled = false
     @AppStorage("kUpdateCheckSeconds") private var updateCheckSeconds = 28800
     @AppStorage("kUpdateCheckSeconds2") private var updateCheckSeconds2 = 28800
     @AppStorage("kSkipRefreshWithoutToken") private var skipRefreshWithoutToken = true
@@ -1615,7 +1643,9 @@ struct SettingsView: View {
                     .padding(.horizontal)
                     .padding(.top, 4)
                     .padding(.bottom, 4)
+            ScrollViewReader { proxy in
             List {
+                TabResetTopRow(id: "settingsTop")
                 appearanceSection
                 directoriesSection
         runtimeSection
@@ -1629,10 +1659,18 @@ struct SettingsView: View {
                 cacheSection
         aboutSection
             }
+            .trackVerticalScroll($settingsListScrolled)
+            .onChange(of: tabReset.tick[3]) { _ in handleSettingsTabReset(proxy: proxy) }
+            .onChange(of: tabReset.settingsSubpageDepth) { oldDepth, newDepth in
+                if oldDepth > 0, newDepth == 0, let section = tabReset.settingsReturnSection {
+                    settingsListScrolled = true
+                    withAnimation { proxy.scrollTo(section, anchor: .top) }
+                }
+            }
+            }
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.visible, for: .navigationBar)
-            .id(tabReset.inner[3] ?? 0)
             .onAppear {
                 restoreTokenStatus()
                 cacheManager.refresh()
@@ -1794,6 +1832,15 @@ struct SettingsView: View {
         }
     }
 
+    private func handleSettingsTabReset(proxy: ScrollViewProxy) {
+        // A pushed subpage (manage sources / recent log / licenses) handles its own tick.
+        guard tabReset.settingsSubpageDepth == 0 else { return }
+        if settingsListScrolled {
+            withAnimation { proxy.scrollTo("settingsTop", anchor: .top) }
+            settingsListScrolled = false
+        }
+    }
+
     private var translationEnabled: Bool {
         if #available(iOS 18.0, *) { return true }
         return false
@@ -1843,10 +1890,6 @@ struct SettingsView: View {
                    isOn: $skipRefreshWithoutToken)
             Text(L10n.t("没有 GitHub Token 时，自动刷新容易触发限流（每小时 60 次）。",
                         "Without a GitHub token, automatic refresh hits the 60 requests/hour limit."))
-                .font(.caption).foregroundColor(.secondary)
-            Toggle(L10n.t("刷新包含预发行版", "Include pre-releases when refreshing"), isOn: $storeIncludePrereleases)
-            Text(L10n.t("商店刷新与「我的绑定」feed 是否收录预发行版；应用页的检查更新仍由「应用」区开关控制。",
-                        "Whether the store refresh and the bound feed include pre-releases; the app update check is still controlled by the App section."))
                 .font(.caption).foregroundColor(.secondary)
             Toggle(L10n.t("同一 App 多来源时分开显示", "List the same app from different sources separately"),
                    isOn: $viewModel.strictGrouping)
@@ -2089,6 +2132,7 @@ struct SettingsView: View {
     @ViewBuilder private var repositoriesSection: some View {
                 Section(L10n.t("IPA源", "IPA sources")) {
                     NavigationLink(L10n.t("管理源", "Manage sources")) { RepoManagementView(viewModel: viewModel, parentID: nil) }
+                        .id("secSources")
                     Picker("Sort Repos By", selection: $viewModel.repoSortOrder) {
                         ForEach(RepoSortOption.allCases) { option in
                             Text(SettingsView.repoSortLabel(option)).tag(option)
@@ -2239,6 +2283,7 @@ struct SettingsView: View {
             NavigationLink(L10n.t("查看最近日志", "Recent log")) {
                 DebugLogView()
             }
+            .id("secLogs")
             ShareLink(item: Logger.shared.exportURL()) {
                 Text(L10n.t("导出日志", "Export log"))
             }
@@ -2270,6 +2315,7 @@ struct SettingsView: View {
                     NavigationLink(L10n.t("开源许可", "Open Source Licenses")) {
                         LicensesView()
                     }
+                    .id("secAbout")
                     #if DEBUG
                     NavigationLink("Debug Logs") { DebugLogView() }
                     #endif
@@ -2307,8 +2353,15 @@ struct LicensesView: View {
     SOFTWARE.
     """
 
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var tabReset = TabResetCenter.shared
+    @State private var licensesScrolled = false
+    @State private var subpageToken = UUID()
+
     var body: some View {
+        ScrollViewReader { proxy in
         List {
+            TabResetTopRow(id: "licensesTop")
             Section("Livebox") {
                 Text("MIT License · Copyright (c) 2025 Alexey Olendor")
                     .font(.footnote)
@@ -2335,7 +2388,20 @@ struct LicensesView: View {
                 Link("LiveContainer", destination: URL(string: "https://github.com/LiveContainer/LiveContainer")!)
             }
         }
+        .trackVerticalScroll($licensesScrolled)
+        .onChange(of: tabReset.tick[3]) { _ in
+            guard TabResetCenter.shared.isSettingsSubpageTop(subpageToken) else { return }
+            if licensesScrolled {
+                withAnimation { proxy.scrollTo("licensesTop", anchor: .top) }
+                licensesScrolled = false
+            } else {
+                dismiss()
+            }
+        }
+        .onAppear { TabResetCenter.shared.activateSettingsSubpage(token: subpageToken, section: "secAbout") }
+        .onDisappear { TabResetCenter.shared.deactivateSettingsSubpage(token: subpageToken) }
         .navigationTitle(L10n.t("开源许可", "Open Source Licenses"))
+        }
     }
 }
 
@@ -2389,6 +2455,10 @@ struct RepoManagementView: View {
     @State private var showAdd = false; @State private var showCopyAlert = false; @State private var pendingCopyRepo: SavedRepo? = nil; @State private var copyMode: CopyMode = .json
     @State private var showRenameAlert = false; @State private var renameText = ""; @State private var pendingRenameRepo: SavedRepo? = nil; @State private var showMoveSheet = false; @State private var pendingMoveRepo: SavedRepo? = nil
     @State private var isEditing = false
+    @State private var manageListScrolled = false
+    @State private var subpageToken = UUID()
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var tabReset = TabResetCenter.shared
     enum CopyMode { case json, url }
     var displayedRepos: [SavedRepo] { viewModel.getRepos(in: parentID) }
     var isReadOnly: Bool { guard let pid = parentID, let parent = viewModel.getRepo(pid) else { return false }; return parent.isRemoteFolder }
@@ -2584,7 +2654,9 @@ struct RepoManagementView: View {
     }
 
     var body: some View {
+        ScrollViewReader { proxy in
         List {
+            TabResetTopRow(id: "manageTop")
             if parentID == nil {
                 Section {
                     ScrollView(.vertical, showsIndicators: true) {
@@ -2664,6 +2736,8 @@ struct RepoManagementView: View {
                 }
             }
         }
+        .trackVerticalScroll($manageListScrolled)
+        .onChange(of: tabReset.tick[3]) { _ in handleManageTabReset(proxy: proxy) }
         .navigationTitle(L10n.t("管理源", "Manage sources"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .navigationBarTrailing) { HStack {
@@ -2679,6 +2753,19 @@ struct RepoManagementView: View {
         .sheet(isPresented: $showMoveSheet) { if let m = pendingMoveRepo { MoveRepoSheet(itemToMove: m, viewModel: viewModel) } }
         .alert("Rename Folder", isPresented: $showRenameAlert) { TextField("New Name", text: $renameText); Button("Cancel", role: .cancel) { pendingRenameRepo = nil }; Button("Save") { if let r = pendingRenameRepo { viewModel.renameRepo(id: r.id, newName: renameText) }; pendingRenameRepo = nil } }
         .confirmationDialog("Copy Options", isPresented: $showCopyAlert, titleVisibility: .visible) { Button("Copy All") { performCopy(all: true) }; Button("Only Enabled") { performCopy(all: false) }; Button("Cancel", role: .cancel) { pendingCopyRepo = nil } } message: { Text("This item contains disabled content.") }
+        .onAppear { TabResetCenter.shared.activateSettingsSubpage(token: subpageToken, section: "secSources") }
+        .onDisappear { TabResetCenter.shared.deactivateSettingsSubpage(token: subpageToken) }
+        }
+    }
+
+    private func handleManageTabReset(proxy: ScrollViewProxy) {
+        guard TabResetCenter.shared.isSettingsSubpageTop(subpageToken) else { return }
+        if manageListScrolled {
+            withAnimation { proxy.scrollTo("manageTop", anchor: .top) }
+            manageListScrolled = false
+        } else {
+            dismiss()
+        }
     }
     func performCopy(all: Bool) {
         guard let repo = pendingCopyRepo else { return }; if copyMode == .json { if let s = viewModel.exportSingleRepoJSON(repo, onlyEnabled: !all) { UIPasteboard.general.string = s } } else { UIPasteboard.general.string = repo.allURLs(onlyEnabled: !all) }; pendingCopyRepo = nil
@@ -3275,6 +3362,73 @@ enum FileScope: Hashable {
 @MainActor
 final class TabResetCenter: ObservableObject {
     static let shared = TabResetCenter()
-    @Published var inner: [Int: Int] = [:]
+    /// Incremented once per re-tap of the currently selected tab. Debounced because TabView can
+    /// invoke the selection binding more than once for a single tap.
+    @Published private(set) var tick: [Int: Int] = [:]
+    /// Number of pushed Settings subpages (Manage sources / Recent log / Licenses).
+    @Published private(set) var settingsSubpageDepth: Int = 0
+    /// Section row the Settings list should scroll back to after the last subpage is popped.
+    @Published var settingsReturnSection: String? = nil
+    /// Token of the topmost pushed Settings subpage; only that view handles the tab tick.
+    private(set) var settingsTopToken: UUID? = nil
+    private var lastRequest: [Int: Date] = [:]
+
     private init() {}
+
+    func requestReset(tab: Int) {
+        let now = Date()
+        if let last = lastRequest[tab], now.timeIntervalSince(last) < 0.35 { return }
+        lastRequest[tab] = now
+        tick[tab, default: 0] += 1
+    }
+
+    func activateSettingsSubpage(token: UUID, section: String) {
+        if settingsSubpageDepth == 0 { settingsReturnSection = section }
+        settingsSubpageDepth += 1
+        settingsTopToken = token
+    }
+
+    func deactivateSettingsSubpage(token: UUID) {
+        settingsSubpageDepth = max(0, settingsSubpageDepth - 1)
+        if settingsTopToken == token { settingsTopToken = nil }
+    }
+
+    func isSettingsSubpageTop(_ token: UUID) -> Bool { settingsTopToken == token }
+}
+
+/// Marks a list as scrolled after a real vertical drag, so a tab re-tap only spends a step on
+/// scroll-to-top when there is something to scroll back.
+struct VerticalScrollTracker: ViewModifier {
+    @Binding var scrolled: Bool
+
+    func body(content: Content) -> some View {
+        content.simultaneousGesture(
+            DragGesture(minimumDistance: 15)
+                .onEnded { value in
+                    if abs(value.translation.height) > 20,
+                       abs(value.translation.height) > abs(value.translation.width) {
+                        scrolled = true
+                    }
+                }
+        )
+    }
+}
+
+extension View {
+    func trackVerticalScroll(_ scrolled: Binding<Bool>) -> some View {
+        modifier(VerticalScrollTracker(scrolled: scrolled))
+    }
+}
+
+/// Zero-height first row in a List that ScrollViewReader can scroll to.
+struct TabResetTopRow: View {
+    let id: String
+    var body: some View {
+        Color.clear
+            .frame(height: 0)
+            .id(id)
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+    }
 }

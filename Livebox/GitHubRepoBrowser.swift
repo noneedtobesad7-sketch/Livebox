@@ -562,6 +562,7 @@ struct GitHubRepoView: View {
     @ObservedObject private var repoIcons = RepoIconResolver.shared
     @ObservedObject private var provenance = GitHubProvenanceStore.shared
     @ObservedObject private var tabReset = TabResetCenter.shared
+    @State private var repoListScrolled = false
     @State private var detail: GitHubRepoSummary? = nil
     @State private var bindTarget: RepoRecord? = nil
     @State private var tagEditTarget: RepoRecord? = nil
@@ -579,16 +580,18 @@ struct GitHubRepoView: View {
                 searchCard
                 listButtons
 
-                Group {
-                    switch model.listMode {
-                    case .search:
-                        searchResults
-                    case .library:
-                        savedList
+                ScrollViewReader { proxy in
+                    Group {
+                        switch model.listMode {
+                        case .search:
+                            searchResults
+                        case .library:
+                            savedList
+                        }
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .onChange(of: tabReset.tick[4]) { _ in handleRepoReset(proxy: proxy) }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .id(tabReset.inner[4] ?? 0)
             }
             .simultaneousGesture(TapGesture().onEnded { hideKeyboard() })
             .navigationBarTitleDisplayMode(.inline)
@@ -690,23 +693,28 @@ struct GitHubRepoView: View {
                     HStack(spacing: 4) {
                         Text(model.tag?.title ?? L10n.t("全部标签", "All tags"))
                             .font(.subheadline)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                         Image(systemName: "chevron.down")
                             .font(.caption2)
                     }
-                    .frame(width: 96, height: 34)
+                    .frame(width: 128, height: 34)
                     .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(Color(uiColor: .tertiarySystemBackground)))
                 }
 
-                HStack(spacing: 6) {
-                    Text(L10n.t("仅 ipa", "Only .ipa")).font(.subheadline)
+                HStack(spacing: 4) {
+                    Text(L10n.t("仅 ipa", "Only .ipa"))
+                        .font(.subheadline)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                     Toggle("", isOn: $model.onlyIPA)
                         .labelsHidden()
                         .toggleStyle(.switch)
-                        .scaleEffect(0.8)
-                        .frame(width: 42)
+                        .scaleEffect(0.72)
+                        .frame(width: 38)
                 }
-                .frame(width: 96, height: 34)
+                .frame(width: 128, height: 34)
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(Color(uiColor: .tertiarySystemBackground)))
                 .onChange(of: model.onlyIPA) { _ in
@@ -720,7 +728,7 @@ struct GitHubRepoView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .frame(width: 96)
+                .frame(width: 128)
             }
             .fixedSize()
         }
@@ -847,6 +855,7 @@ struct GitHubRepoView: View {
                 }
             } else {
                 List {
+                    TabResetTopRow(id: "reposTop")
                     ForEach(model.results) { repo in
                         Button {
                             detail = repo
@@ -885,6 +894,7 @@ struct GitHubRepoView: View {
                 .listStyle(.plain)
                 .scrollDismissesKeyboard(.immediately)
                 .refreshable { await model.search(reset: true) }
+                .trackVerticalScroll($repoListScrolled)
             }
         }
     }
@@ -903,6 +913,7 @@ struct GitHubRepoView: View {
                 }
             } else {
                 List {
+                    TabResetTopRow(id: "reposTop")
                     ForEach(records) { record in
                         Button {
                             if let repo = makeSummary(from: record) {
@@ -966,8 +977,37 @@ struct GitHubRepoView: View {
                 }
                 .listStyle(.plain)
                 .scrollDismissesKeyboard(.immediately)
+                .trackVerticalScroll($repoListScrolled)
             }
         }
+    }
+
+    private func handleRepoReset(proxy: ScrollViewProxy) {
+        if repoListScrolled {
+            withAnimation { proxy.scrollTo("reposTop", anchor: .top) }
+            repoListScrolled = false
+            return
+        }
+        if selectedTag != nil {
+            withAnimation { selectedTag = nil }
+            if model.listMode != .library {
+                model.listMode = .library
+                model.results = []
+            }
+            return
+        }
+        if model.listMode != .library {
+            model.listMode = .library
+            model.results = []
+        }
+        guard !model.appName.isEmpty || !model.repoName.isEmpty || !model.author.isEmpty
+            || model.tag != nil || model.onlyIPA || model.sort != .best else { return }
+        model.appName = ""
+        model.repoName = ""
+        model.author = ""
+        model.tag = nil
+        model.onlyIPA = false
+        model.sort = .best
     }
 
     private func isBound(_ record: RepoRecord) -> Bool {
@@ -1016,7 +1056,16 @@ struct GitHubRepoView: View {
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(record.name).font(.headline).lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(record.name).font(.headline).lineLimit(1)
+                    if isBound(record) {
+                        Text(L10n.t("已绑定", "Bound"))
+                            .font(.system(size: 9, weight: .bold))
+                            .padding(4)
+                            .background(Color.gray.opacity(0.2))
+                            .clipShape(Capsule())
+                    }
+                }
                 if let description = record.description, !description.isEmpty {
                     Text(description).font(.caption).foregroundColor(.secondary).lineLimit(2)
                 }
@@ -1032,9 +1081,6 @@ struct GitHubRepoView: View {
                 Label("\(record.stars)", systemImage: "star")
                     .font(.caption2)
                     .foregroundColor(.secondary)
-                if isBound(record) {
-                    Text(L10n.t("已绑定", "Bound")).font(.caption2).foregroundColor(.green)
-                }
             }
         }
         .padding(.vertical, 4)

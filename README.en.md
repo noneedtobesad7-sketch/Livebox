@@ -62,7 +62,7 @@ Livebox itself is a guest running inside LiveContainer, so the UI and the instal
 - Top: **All** (fixed) + one button per source (horizontal scroll); tap once to show that source, tap again for All
 - Search; sort by name / name (Z-A) / version / release date
 - Rows: tap to open the detail page (no swipe actions); bound rows show "Bound" as information. **The Store does not bind** — it is just a fallback ipa source: every source app can be downloaded; when a store version is newer than the installed one the detail button says "Update", otherwise "Latest" (compared by version, so the stable and pre-release entries of the same bundle ID are judged separately)
-- Version history in the detail page shows the latest 3 entries and follows Settings › Store › Include pre-releases when refreshing
+- Version history in the detail page shows every version 
 - Same app from different sources is listed separately (bundle ID + name + source + description)
 - Detail button follows state: **Get → Update → Latest / Install**; the description has a Translate button
 
@@ -97,7 +97,7 @@ Livebox itself is a guest running inside LiveContainer, so the UI and the instal
 
 - **GitHub Token**: save / verify / delete; no automatic check on entering Settings, verify manually
 - **Repos**: translation status (with the reason when disabled)
-- **IPA sources**: manage sources (files / bindings / external links), source sort, two refresh intervals, automatic refresh, include pre-releases
+- **IPA sources**: manage sources (files / bindings / external links), source sort, two refresh intervals, automatic refresh
 - **App**: include pre-releases in update checks, backup and snapshot settings
 - **Livebox status**: multitask status; **Experimental file-level install & update** switch (cannot be enabled while multitask is on)
 - **Cache**: shows the current cache size and clears it (icons, translations, web/URL requests, source-scan/release results, WebView cache, temp folders; downloads, backups and logs are untouched)

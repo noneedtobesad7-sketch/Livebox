@@ -109,12 +109,18 @@ final class Logger: ObservableObject {
 /// Settings -> Logs -> Recent log.
 struct DebugLogView: View {
     @ObservedObject var logger = Logger.shared
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var tabReset = TabResetCenter.shared
+    @State private var logListScrolled = false
+    @State private var subpageToken = UUID()
 
     var body: some View {
         let lines = logger.logs
             .split(separator: "\n", omittingEmptySubsequences: false)
             .reversed()
+        ScrollViewReader { proxy in
         List {
+            TabResetTopRow(id: "logsTop")
             if lines.isEmpty {
                 Text(L10n.t("暂无日志", "No logs yet"))
                     .font(.system(.caption, design: .monospaced))
@@ -125,6 +131,18 @@ struct DebugLogView: View {
                 }
             }
         }
+        .trackVerticalScroll($logListScrolled)
+        .onChange(of: tabReset.tick[3]) { _ in
+            guard TabResetCenter.shared.isSettingsSubpageTop(subpageToken) else { return }
+            if logListScrolled {
+                withAnimation { proxy.scrollTo("logsTop", anchor: .top) }
+                logListScrolled = false
+            } else {
+                dismiss()
+            }
+        }
+        .onAppear { TabResetCenter.shared.activateSettingsSubpage(token: subpageToken, section: "secLogs") }
+        .onDisappear { TabResetCenter.shared.deactivateSettingsSubpage(token: subpageToken) }
         .navigationTitle(L10n.t("最近日志", "Recent log"))
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
@@ -137,6 +155,7 @@ struct DebugLogView: View {
                     logger.clear()
                 } label: { Image(systemName: "trash") }
             }
+        }
         }
     }
 }

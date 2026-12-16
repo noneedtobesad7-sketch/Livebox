@@ -114,6 +114,7 @@ struct InstalledAppsView: View {
     @State private var manualTarget: LocalApp? = nil
     @State private var shareURL: URL? = nil
     @State private var didCheckUpdates = false
+    @State private var appsListScrolled = false
     @State private var updateSheetItems: [AppUpdateSheetItem] = []
     @State private var showUpdatesSheet = false
     @ObservedObject private var tabReset = TabResetCenter.shared
@@ -313,9 +314,11 @@ struct InstalledAppsView: View {
 
                 segmented
                 searchRow
-                content
+                ScrollViewReader { proxy in
+                    content
+                        .onChange(of: tabReset.tick[1]) { _ in handleAppsTabReset(proxy: proxy) }
+                }
             }
-            .id(tabReset.inner[1] ?? 0)
             .sheet(isPresented: $showUpdatesSheet) {
                 AppUpdatesSheet(items: updateSheetItems,
                                 onDownload: { downloadManager.startDownload(url: $0) },
@@ -618,16 +621,21 @@ struct InstalledAppsView: View {
             Spacer()
         } else if filter == .all {
             ScrollView {
-                LazyVGrid(columns: columns, spacing: 24) {
-                    ForEach(shownApps) { app in
-                        InstalledAppItem(app: app, selectedTab: $selectedTab, viewModel: viewModel)
+                VStack(spacing: 0) {
+                    Color.clear.frame(height: 0).id("appsTop")
+                    LazyVGrid(columns: columns, spacing: 24) {
+                        ForEach(shownApps) { app in
+                            InstalledAppItem(app: app, selectedTab: $selectedTab, viewModel: viewModel)
+                        }
                     }
+                    .padding()
                 }
-                .padding()
             }
             .refreshable { await pullRefresh() }
+            .trackVerticalScroll($appsListScrolled)
         } else {
             List {
+                TabResetTopRow(id: "appsTop")
                 ForEach(shownApps) { app in
                     InstalledAppRow(
                         app: app,
@@ -675,6 +683,22 @@ struct InstalledAppsView: View {
             }
             .listStyle(.plain)
             .refreshable { await pullRefresh() }
+            .trackVerticalScroll($appsListScrolled)
+        }
+    }
+
+    private func handleAppsTabReset(proxy: ScrollViewProxy) {
+        if appsListScrolled {
+            withAnimation { proxy.scrollTo("appsTop", anchor: .top) }
+            appsListScrolled = false
+            return
+        }
+        if !searchText.isEmpty {
+            searchText = ""
+            return
+        }
+        if filter != .all {
+            filter = .all
         }
     }
 
