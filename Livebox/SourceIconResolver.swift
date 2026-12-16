@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SwiftUI
 
@@ -229,19 +230,42 @@ struct StoreAppIcon: View {
 final class RemoteImageCache {
     static let shared = RemoteImageCache()
     private let cache = NSCache<NSString, UIImage>()
+    private let directory: URL
 
-    private init() { cache.countLimit = 300 }
+    private init() {
+        cache.countLimit = 300
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        directory = support.appendingPathComponent("image_cache", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
 
+    /// Memory first, then the on-disk copy: icons survive relaunches instead of being
+    /// downloaded again every time Livebox opens.
     func image(for url: URL) -> UIImage? {
-        cache.object(forKey: url.absoluteString as NSString)
+        let key = url.absoluteString as NSString
+        if let cached = cache.object(forKey: key) { return cached }
+        guard let data = try? Data(contentsOf: fileURL(for: url)),
+              let image = UIImage(data: data) else { return nil }
+        cache.setObject(image, forKey: key)
+        return image
     }
 
     func store(_ image: UIImage, for url: URL) {
         cache.setObject(image, forKey: url.absoluteString as NSString)
+        guard let data = image.pngData() else { return }
+        try? data.write(to: fileURL(for: url), options: .atomic)
     }
 
     func removeAll() {
         cache.removeAllObjects()
+        try? FileManager.default.removeItem(at: directory)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
+    private func fileURL(for url: URL) -> URL {
+        let digest = SHA256.hash(data: Data(url.absoluteString.utf8))
+        let name = digest.map { String(format: "%02x", $0) }.joined() + ".img"
+        return directory.appendingPathComponent(name)
     }
 }
 

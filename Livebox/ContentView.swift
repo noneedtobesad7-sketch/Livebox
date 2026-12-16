@@ -65,8 +65,18 @@ struct ContentView: View {
                     set: { if !$0 { SelfUpdateCenter.shared.dismiss() } }
                 )) {
                     if case .update(let info)? = SelfUpdateCenter.shared.result {
-                        Button(L10n.t("打开下载页", "Open releases page")) {
-                            UIApplication.shared.open(info.pageURL)
+                        Button(L10n.t("创建下载任务", "Create download task")) {
+                            if let raw = info.downloadURL, let url = URL(string: raw) {
+                                downloadManager.startDownload(url: url)
+                                Logger.shared.log("SelfUpdate: download task created for \(info.version)")
+                                NotificationManager.shared.show(
+                                    title: L10n.t("已创建下载任务", "Download task created"),
+                                    message: L10n.t("Livebox \(info.version) 正在下载管理里下载。",
+                                                    "Livebox \(info.version) is downloading under Downloads."),
+                                    type: .success)
+                            } else {
+                                UIApplication.shared.open(info.pageURL)
+                            }
                             SelfUpdateCenter.shared.dismiss()
                         }
                         Button(L10n.t("稍后", "Later"), role: .cancel) { SelfUpdateCenter.shared.dismiss() }
@@ -255,8 +265,8 @@ struct ContentView: View {
             } else {
                 date = "-"
             }
-            var message = L10n.t("当前 \(current) → \(info.version)（发布于 \(date)）。请在 LiveContainer 里更新 Livebox：点击「打开下载页」下载新版本。",
-                                 "Livebox \(info.version) is available (\(current) → \(info.version), released \(date)). Update it in LiveContainer: tap “Open releases page” to download the new build.")
+            var message = L10n.t("当前 \(current) → \(info.version)（发布于 \(date)）。点击「创建下载任务」把新版本 ipa 加入下载管理，下载完成后再到 LiveContainer 里安装。",
+                                 "Livebox \(info.version) is available (\(current) → \(info.version), released \(date)). Tap “Create download task” to queue the new ipa under Downloads, then install it in LiveContainer.")
             if let notes = info.notes?.trimmingCharacters(in: .whitespacesAndNewlines), !notes.isEmpty {
                 let cleaned = notes
                     .replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
@@ -390,7 +400,6 @@ struct StoreView: View {
 
     @ObservedObject var viewModel: AppStoreViewModel
     @EnvironmentObject var downloadManager: DownloadManager
-    @State private var storeBindTarget: LocalApp?
     @State private var storeDetailTarget: AppItem?
     @ObservedObject private var tabReset = TabResetCenter.shared
 
@@ -450,19 +459,6 @@ struct StoreView: View {
         .buttonStyle(.plain)
     }
 
-    private func bindFromStore(_ app: AppItem) {
-        if let installed = downloadManager.installedApps.first(where: { $0.bundleID == app.bundleIdentifier }) {
-            storeBindTarget = installed
-        } else {
-            // Binding works before installation: use a placeholder whose bundle ID is the app's.
-            storeBindTarget = LocalApp(name: app.name,
-                                       bundleID: app.bundleIdentifier,
-                                       version: app.version,
-                                       url: URL(fileURLWithPath: "/bound/\(app.bundleIdentifier)"),
-                                       iconURL: nil)
-        }
-    }
-
     var body: some View {
         NavigationStack {
             VStack(spacing: 8) {
@@ -476,7 +472,7 @@ struct StoreView: View {
 
                 if !viewModel.savedRepos.isEmpty {
                     HStack(spacing: 8) {
-                        sourceChip(L10n.t("全部", "All"), selected: viewModel.selectedRepoID == nil) {
+                        sourceChip(L10n.t("我的源文件", "My sources"), selected: viewModel.selectedRepoID == nil) {
                             viewModel.selectedRepoID = nil
                         }
                         ScrollView(.horizontal, showsIndicators: false) {
@@ -516,9 +512,6 @@ struct StoreView: View {
             }
 
             .id(tabReset.inner[0] ?? 0)
-            .sheet(item: $storeBindTarget) { app in
-                ManualSourceSheet(app: app, viewModel: viewModel)
-            }
             .navigationDestination(item: $storeDetailTarget) { app in
                 AppDetailView(app: app, viewModel: viewModel)
             }
@@ -1633,6 +1626,7 @@ struct SettingsView: View {
                 appearanceSection
                 directoriesSection
         runtimeSection
+                repoSection
                 storeSection
                 updatesSection
                 githubSourcesSection
@@ -1807,6 +1801,39 @@ struct SettingsView: View {
         }
     }
 
+    private var translationEnabled: Bool {
+        if #available(iOS 18.0, *) { return true }
+        return false
+    }
+
+    private var translationLanguageLabel: String {
+        switch TranslationTarget.identifier {
+        case "zh-Hans": return L10n.t("简体中文", "Simplified Chinese")
+        case "en": return "English"
+        default: return TranslationTarget.identifier
+        }
+    }
+
+    @ViewBuilder private var repoSection: some View {
+        Section(L10n.t("仓库", "Repos")) {
+            HStack {
+                Text(L10n.t("翻译启动状态", "Translation status"))
+                Spacer()
+                Text(translationEnabled ? L10n.t("已启用", "Enabled") : L10n.t("未启用", "Disabled"))
+                    .foregroundColor(translationEnabled ? .green : .secondary)
+            }
+            if !translationEnabled {
+                Text(L10n.t("原因：需要 iOS 18 或更高版本。", "Reason: requires iOS 18 or newer."))
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+            Text(L10n.t("使用系统离线翻译，目标语言跟随应用语言（当前：\(translationLanguageLabel)）；首次翻译时系统会提示下载语言包。",
+                        "On-device translation follows the app language (now: \(translationLanguageLabel)); the first translation prompts to download the language pack."))
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
+    }
+
     @ViewBuilder private var storeSection: some View {
         Section(L10n.t("商店", "Store")) {
             Toggle(L10n.t("自动刷新", "Refresh automatically"), isOn: $storeAutoRefresh)
@@ -1978,14 +2005,19 @@ struct SettingsView: View {
         ExternalLinkStore.shared.removeAll()
         GitHubSourceCenter.shared.resetAll()
         RemoteImageCache.shared.removeAll()
+        RepoLibraryStore.shared.removeAll()
+        URLBookmarkStore.shared.removeAll()
+        TranslationCache.shared.removeAll()
 
         let fm = FileManager.default
         let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         for name in ["repos.json", "github_sources.json", "external_links.json",
-                     "bound_feed.json", "external_feed.json"] {
+                     "bound_feed.json", "external_feed.json",
+                     "repo_library.json", "url_bookmarks.json", "translation_cache.json"] {
             try? fm.removeItem(at: support.appendingPathComponent(name))
         }
         try? fm.removeItem(at: support.appendingPathComponent("bound_icons", isDirectory: true))
+        try? fm.removeItem(at: support.appendingPathComponent("image_cache", isDirectory: true))
 
         if let domain = Bundle.main.bundleIdentifier {
             UserDefaults.standard.removePersistentDomain(forName: domain)
@@ -1993,11 +2025,10 @@ struct SettingsView: View {
 
         viewModel.savedRepos = []
         viewModel.resetReposToDefault()
-        Logger.shared.log("Reset: sources, bindings, external links and settings cleared")
+        Logger.shared.log("Reset: sources, repos, bindings, saved links, caches and settings cleared")
         Task {
             await viewModel.fetchAllRepos()
             await BoundSourceFeed.sync(viewModel: viewModel, installedApps: dm.installedApps, force: true)
-            await ExternalSourceFeed.sync(viewModel: viewModel, installedApps: dm.installedApps)
         }
         NotificationManager.shared.show(
             title: L10n.t("已重置", "Reset"),
@@ -2091,6 +2122,7 @@ struct SettingsView: View {
 
     @ViewBuilder private var dataRestoreSection: some View {
         Section(L10n.t("数据还原", "Data restore")) {
+            restoreRow(L10n.t("我的仓库", "My repos"), kind: .repos)
             restoreRow(L10n.t("我的源文件", "My sources"), kind: .sources)
             restoreRow(L10n.t("我的绑定", "My bindings"), kind: .bindings)
             restoreRow(L10n.t("我的外链", "My external links"), kind: .links)
@@ -2105,6 +2137,13 @@ struct SettingsView: View {
                 Menu {
                     Button(L10n.t("复制为 JSON", "Copy as JSON")) {
                         switch kind {
+                        case .repos:
+                            UIPasteboard.general.string = RepoLibraryStore.shared.exportJSON()
+                            NotificationManager.shared.show(
+                                title: L10n.t("已复制", "Copied"),
+                                message: L10n.t("我的仓库已复制为 JSON", "My repos copied as JSON"),
+                                type: .success
+                            )
                         case .sources:
                             if viewModel.savedRepos.contains(where: { $0.hasDisabledContentRecursive }) {
                                 showCopyAlert = true
@@ -2164,6 +2203,7 @@ struct SettingsView: View {
 
     private func exportText(for kind: RestoreKind) -> String? {
         switch kind {
+        case .repos: return RepoLibraryStore.shared.exportJSON()
         case .sources: return viewModel.exportReposJSON()
         case .bindings: return github.exportBindingsJSON()
         case .links: return URLBookmarkStore.shared.exportJSON()
@@ -2189,8 +2229,8 @@ struct SettingsView: View {
                 }
                 .buttonStyle(.borderless)
             }
-            Text(L10n.t("清理图标、翻译与网页请求缓存；不会删除源、绑定、外链收藏、下载或备份。",
-                        "Clears icon, translation and web caches. Sources, bindings, saved links, downloads and backups are kept."))
+            Text(L10n.t("清理图标/站点图标、翻译、网页请求、来源扫描与 Release 缓存、WebView 缓存（保留 Cookie/登录）、Library/Caches 与临时目录，并清掉刷新时间戳（下次启动会重新检查）。不会删除源、仓库、绑定、外链收藏、下载、备份或日志。",
+                        "Clears icons/favicons, translations, web requests, source-scan and release caches, WebView cache (keeps cookies), Library/Caches and temp folders, and resets refresh timestamps so the next launch checks again. Sources, repos, bindings, saved links, downloads, backups and logs are kept."))
                 .font(.caption)
                 .foregroundColor(.secondary)
         }
@@ -2242,7 +2282,7 @@ struct SettingsView: View {
                     #if DEBUG
                     NavigationLink("Debug Logs") { DebugLogView() }
                     #endif
-                    Button("Reset to Defaults") { confirmReset = true }.foregroundColor(.red)
+                    Button(L10n.t("恢复默认源文件", "Reset default sources")) { confirmReset = true }.foregroundColor(.red)
                     Button(role: .destructive) {
                         confirmFullReset = true
                     } label: {
@@ -2406,6 +2446,18 @@ struct RepoManagementView: View {
         dm.installedApps.first(where: { $0.bundleID == bundleID })?.name
     }
 
+    private func uninstalledIconString(_ bundleID: String) -> String? {
+        if let store = viewModel.bestStoreItem(for: bundleID), let icon = store.iconURL, !icon.isEmpty {
+            return icon
+        }
+        if let bound = provenance.sources[bundleID],
+           let record = (RepoLibraryStore.shared.mine + RepoLibraryStore.shared.followed)
+            .first(where: { $0.ref == bound.ref }) {
+            return RepoIconResolver.shared.icon(for: record)
+        }
+        return nil
+    }
+
     @ViewBuilder
     private func appIcon(_ bundleID: String) -> some View {
         if let app = dm.installedApps.first(where: { $0.bundleID == bundleID }),
@@ -2413,6 +2465,11 @@ struct RepoManagementView: View {
            let data = try? Data(contentsOf: url),
            let image = UIImage(data: data) {
             Image(uiImage: image).resizable().frame(width: 32, height: 32).cornerRadius(7)
+        } else if let icon = uninstalledIconString(bundleID) {
+            CachedImage(urlString: icon) {
+                Image(systemName: "app.fill").resizable().foregroundColor(.gray)
+            }
+            .frame(width: 32, height: 32).cornerRadius(7)
         } else {
             Image(systemName: "app.fill").resizable().frame(width: 30, height: 30)
                 .foregroundColor(.gray).cornerRadius(6)
@@ -2820,6 +2877,7 @@ struct ShareSheet: UIViewControllerRepresentable { let activityItems: [Any]; fun
 // MARK: - Data restore
 
 enum RestoreKind: String, Identifiable {
+    case repos
     case sources
     case bindings
     case links
@@ -2828,6 +2886,7 @@ enum RestoreKind: String, Identifiable {
 
     var fileName: String {
         switch self {
+        case .repos: return "livebox-repos.json"
         case .sources: return "livebox-sources.json"
         case .bindings: return "livebox-bindings.json"
         case .links: return "livebox-external-links.json"
@@ -2836,6 +2895,7 @@ enum RestoreKind: String, Identifiable {
 
     var placeholder: String {
         switch self {
+        case .repos: return L10n.t("粘贴我的仓库的 JSON", "Paste the My Repos JSON")
         case .sources: return L10n.t("粘贴源 JSON，或一行一个 URL", "Paste source JSON, or one URL per line")
         case .bindings: return L10n.t("粘贴绑定的 JSON", "Paste the bindings JSON")
         case .links: return L10n.t("粘贴外链收藏的 JSON（也兼容旧的「我的外链」JSON）",
@@ -2845,6 +2905,9 @@ enum RestoreKind: String, Identifiable {
 
     var footnote: String {
         switch self {
+        case .repos:
+            return L10n.t("按仓库全名合并：已存在的覆盖，其余添加；不会删除现有仓库与标签。",
+                          "Merged by repo full name: existing entries are overwritten, others added; existing repos and tags are kept.")
         case .sources:
             return L10n.t("按 URL 去重合并，不删除现有源；本地 feed 源与无效条目会被跳过。",
                           "Merge by URL, never delete existing sources; local feed files and invalid entries are skipped.")
@@ -2925,6 +2988,7 @@ struct RestoreImportSheet: View {
     private func performImport() {
         let summary: RestoreSummary
         switch kind {
+        case .repos: summary = RepoLibraryStore.shared.importJSON(text)
         case .sources: summary = viewModel.importReposMerging(text)
         case .bindings: summary = center.importBindingsJSON(text)
         case .links: summary = URLBookmarkStore.shared.importJSON(text)

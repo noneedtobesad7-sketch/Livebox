@@ -1229,6 +1229,7 @@ class AppStoreViewModel: ObservableObject {
             updateNode(updatedRepo)
         } catch {
             print("Failed to fetch \(url): \(error)")
+            Logger.shared.error("Repo fetch failed (\(repo.name)): \(error.localizedDescription)")
             // A failed local file read must not disable the source: it would vanish from the store
             // entirely (getEnabledLeafRepos filters disabled nodes) until the user turns it back on.
             var failed = repo

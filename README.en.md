@@ -61,16 +61,17 @@ Livebox itself is a guest running inside LiveContainer, so the UI and the instal
 
 - Top: **All** (fixed) + one button per source (horizontal scroll); tap once to show that source, tap again for All
 - Search; sort by name / name (Z-A) / version / release date
-- Rows: swipe right to **Bind** (opens the manual GitHub binding sheet), swipe left to open the detail page; bound rows show "Bound"
+- Rows: tap to open the detail page (no swipe actions); bound rows show "Bound" as information. **The Store does not bind** — it is just a fallback ipa source: every source app can be downloaded; when a store version is newer than the installed one the detail button says "Update", otherwise "Latest" (compared by version, so the stable and pre-release entries of the same bundle ID are judged separately)
+- Version history in the detail page shows the latest 3 entries and follows Settings › Store › Include pre-releases when refreshing
 - Same app from different sources is listed separately (bundle ID + name + source + description)
 - Detail button follows state: **Get → Update → Latest / Install**; the description has a Translate button
 
 **My Apps**
 
 - Two tabs only: **Bound / Unbound**. Bound means a confirmed GitHub binding; sources and external links no longer decide the category
-- Bound rows: swipe right to **Unbind**
+- Bound rows: swipe right to **Unbind**; bound apps that are not installed are listed too (grey icon + "Not installed", Download → Install)
 - Row button: **Download → Install → Latest** with progress; bulk Update All / Install All
-- "Refresh sources" only refreshes sources containing these apps; "Check updates" pulls GitHub Releases and external links
+- "Refresh sources" only refreshes sources containing these apps; "Check updates" only checks installed apps and pulls GitHub Releases
 - Long press an app: search by name / bundle ID; bind an update source manually; re-confirm the update source; roll back to the old ipa / full snapshot; share `LCAppInfo.plist`; file-level install/update (when the switch is on and multitask is off); delete the app
 
 **Download manager**
@@ -95,19 +96,20 @@ Livebox itself is a guest running inside LiveContainer, so the UI and the instal
 **Settings**
 
 - **GitHub Token**: save / verify / delete; no automatic check on entering Settings, verify manually
-- **IPA sources**: manage sources (files / bindings / external links), source sort, two refresh intervals, automatic refresh, include pre-releases / external links
+- **Repos**: translation status (with the reason when disabled)
+- **IPA sources**: manage sources (files / bindings / external links), source sort, two refresh intervals, automatic refresh, include pre-releases
 - **App**: include pre-releases in update checks, backup and snapshot settings
 - **Livebox status**: multitask status; **Experimental file-level install & update** switch (cannot be enabled while multitask is on)
 - **Cache**: shows the current cache size and clears it (icons, translations, web/URL requests, source-scan/release results, WebView cache, temp folders; downloads, backups and logs are untouched)
-- **Data restore**: export / import sources, bindings and external links (JSON)
+- **Data restore**: export / import my repos, sources, bindings and external links (JSON)
 - **Logs**: toggle, size, view, export, clear
-- **About**: check for self-updates, one-tap reset (clears sources, bindings, external links, token, folders and settings; keeps downloaded ipas, backups and snapshots)
+- **About**: check for self-updates (checked automatically on launch; a new build can be queued as a download task), reset default sources, one-tap reset (clears sources, repos, bindings, token, folders and settings; keeps downloaded ipas, backups and snapshots)
 
 **Other**
 
 - Bilingual UI (follow system / 简体中文 / English), dark mode
 - **On-device translation** for Store / Repos descriptions (Apple Translation framework, target follows the app language, results cached; requires iOS 18+)
-- Logs: installs, polling, archiving, GitHub calls and rate limits, external link checks, icon sources, translation failures, cache clears, self-update checks
+- Logs: installs, polling, archiving, GitHub calls and rate limits, source fetch failures, icon sources, translation failures, cache clears, self-update checks
 - Settings › Open-source licenses: Livebox (based on LBox, MIT), ZIPFoundation (MIT), LiveContainer
 
 ## Requirements
@@ -221,16 +223,19 @@ Usually rate limits: without a token, 60 requests/hour, and each bound repo cost
 They do not. Since 2.0.7 downloads are only written to disk — never deleted, never auto-installed. Only the LC hand-off copy is removed.
 
 **Why are "Sources" and "External" gone from My Apps?**
-Only "Bound / Unbound" remain. A confirmed GitHub binding wins; sources and external links no longer decide the category. External links are still managed in Settings › Manage sources › My external links.
+Only "Bound / Unbound" remain. A confirmed GitHub binding wins; sources and external links no longer decide the category. The old "My external links" is now the saved links list under Downloads, also visible in Settings › Manage sources › My external links.
 
-**What does "Bind" on Repos / Store do?**
-It links an installed app to a GitHub repository so updates can be checked in My Apps › Bound. On Repos you swipe right (or use Add in the detail page) on a repo and bind it; on Store, swipe right opens the manual GitHub binding sheet (the app must be installed).
+**What does "Bind" on Repos do?**
+It links an app to a GitHub repository so updates can be checked in My Apps › Bound. Swipe right on a repo to bind; a not-installed app is first shown as Not installed (grey icon) and the real bundle ID is attached once its ipa is downloaded and installed. The Store does not bind.
 
 **Why is there no Translate button?**
 On-device translation needs iOS 18 or newer; on iOS 17.x the description is shown as-is. The first translation asks to download the language pack.
 
 **File-level update failed?**
 If the old `.app` has no `LCAppInfo.plist` the update is cancelled (to avoid an empty container); also quit the app being updated first. Roll back to the old build or a full snapshot from Apps or Repos.
+
+**What does "Only .ipa" mean?**
+It keeps repositories whose releases contain a `.ipa` asset; it does not require the repo to contain only ipa files and does not change the search terms (still app name / repo name / author, then each release is checked for an ipa asset).
 
 **How to debug?**
 Settings › Logs › Export log and send `app.log` (home path is replaced with `~`, tokens are masked).
@@ -258,6 +263,7 @@ Settings › Logs › Export log and send `app.log` (home path is replaced with 
 | **2.6.1 – 2.6.4** | Token button row, per-file long-press actions, web download indicator, long-press actions sheet |
 | **2.7.0 – 2.7.4** | GitHub Repos tab (search/tags/sort/detail/library), saved links and in-app browser, download states |
 | **2.8.0 – 2.8.2** | Bound-first apps, two app tabs, store source buttons / swipe bind / swipe-to-detail, repo tags and swipe binding, on-device translation, cache clearing, tab reset |
+| **2.8.3 – 2.8.7** | Binding before install, three-row repo search and README description box, saved links unified with bookmarks, launch self-update check with download task, disk icon cache, Repos settings section (translation status), My Repos data restore, cache/reset completeness |
 
 Full notes: [Releases](https://github.com/noneedtobesad7-sketch/Livebox/releases).
 

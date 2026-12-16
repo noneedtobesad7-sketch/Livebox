@@ -105,7 +105,6 @@ struct InstalledAppsView: View {
     @ObservedObject var viewModel: AppStoreViewModel
     @ObservedObject var github = GitHubSourceCenter.shared
     @ObservedObject private var releaseDates = ReleaseDateCache.shared
-    @ObservedObject private var externalLinks = ExternalLinkStore.shared
 
     @State private var filter: AppsFilter = .all
     @State private var searchText = ""
@@ -283,15 +282,6 @@ struct InstalledAppsView: View {
            VersionText.isNewer(item.version, than: app.version ?? "") {
             return URL(string: item.downloadURL)
         }
-        // Lowest priority: only used when neither GitHub nor a store source has an answer.
-        if let link = ExternalLinkStore.shared.binding(for: app.bundleID), link.state == .active {
-            if let offered = link.version, let installed = app.version,
-               VersionText.isNumeric(offered), VersionText.isNumeric(installed),
-               VersionText.isNewer(offered, than: installed) {
-                return URL(string: link.url)
-            }
-            if link.hasUpdate == true { return URL(string: link.url) }
-        }
         // Bound before installation: a downloaded ipa may already exist (its remote URL maps to
         // the local file), or the store has the app but no installed version to compare against.
         if let local = downloadManager.ipaInDownloads(matching: app),
@@ -424,7 +414,6 @@ struct InstalledAppsView: View {
                                      storeApps: viewModel.displayApps,
                                      excludingCandidatesFor: fileSourceBundleIDs)
                 await BoundSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps, force: true)
-                await ExternalSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps)
                 if sortRaw == "releaseDate" {
                     await releaseDates.refreshIfNeeded(downloadManager.installedApps)
                 }
@@ -1069,38 +1058,6 @@ struct InstalledAppsView: View {
         boundApps.filter {
             downloadManager.isAppInstalled(bundleID: $0.bundleID) && github.update(for: $0.bundleID) != nil
         }.count
-    }
-
-    private func refreshExternalLinks() async {
-        isScanning = true
-        defer { isScanning = false }
-        let summary = await ExternalLinkChecker.refreshAll(installedApps: downloadManager.installedApps)
-        await ExternalSourceFeed.sync(viewModel: viewModel, installedApps: downloadManager.installedApps)
-        didCheckUpdates = true
-
-        if summary.checked == 0 {
-            NotificationManager.shared.show(
-                title: L10n.t("刷新外链", "Refresh links"),
-                message: L10n.t("还没有外链", "No external links yet"),
-                type: .info)
-        } else if summary.failed == summary.checked {
-            NotificationManager.shared.show(
-                title: L10n.t("刷新外链", "Refresh links"),
-                message: L10n.t("刷新外链失败：链接无法访问", "Refresh failed: the links are unreachable"),
-                type: .error)
-        } else if summary.updates > 0 {
-            NotificationManager.shared.show(
-                title: L10n.t("刷新外链", "Refresh links"),
-                message: L10n.t("已检查 \(summary.checked) 条外链 · \(summary.updates) 个有更新",
-                                "Checked \(summary.checked) link(s) · \(summary.updates) with updates"),
-                type: .success)
-        } else {
-            NotificationManager.shared.show(
-                title: L10n.t("刷新外链", "Refresh links"),
-                message: L10n.t("已检查 \(summary.checked) 条外链 · 全部已是最新",
-                                "Checked \(summary.checked) link(s) · everything is up to date"),
-                type: .info)
-        }
     }
 
     private var scanButtonLabel: String {

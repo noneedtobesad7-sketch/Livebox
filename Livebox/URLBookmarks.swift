@@ -86,6 +86,12 @@ final class URLBookmarkStore: ObservableObject {
         let appName: String?
     }
 
+    func removeAll() {
+        bookmarks = []
+        try? FileManager.default.removeItem(at: fileURL)
+        save()
+    }
+
     private func load() {
         guard let data = try? Data(contentsOf: fileURL),
               let list = try? JSONDecoder().decode([URLBookmark].self, from: data) else { return }

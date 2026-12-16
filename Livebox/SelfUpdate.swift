@@ -8,6 +8,7 @@ struct SelfUpdateInfo {
     let pageURL: URL
     let assetName: String?
     let notes: String?
+    let downloadURL: String?
 }
 
 /// Checks the app's own GitHub releases. Livebox lives inside LiveContainer, so the only sensible
@@ -36,7 +37,8 @@ enum SelfUpdateChecker {
                               publishedAt: newest.publishedDate,
                               pageURL: page,
                               assetName: asset.name,
-                              notes: newest.body)
+                              notes: newest.body,
+                              downloadURL: asset.browserDownloadURL)
     }
 }
 

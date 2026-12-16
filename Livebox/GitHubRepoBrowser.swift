@@ -306,6 +306,56 @@ final class RepoLibraryStore: ObservableObject {
         Logger.shared.log("RepoBind(pending): \(bundleID) -> \(match.value.fullName)")
     }
 
+    func exportJSON() -> String {
+        let payload = Payload(followed: followed, mine: mine, userTags: userTags,
+                              pendingBinds: pendingBinds, pendingAssets: pendingAssets)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let data = try? encoder.encode(payload),
+              let text = String(data: data, encoding: .utf8) else { return "{}" }
+        return text
+    }
+
+    /// Merge by fullName: existing repos are overwritten, new ones added, nothing deleted.
+    func importJSON(_ text: String) -> RestoreSummary {
+        var summary = RestoreSummary()
+        guard let data = text.data(using: .utf8),
+              let payload = try? JSONDecoder().decode(Payload.self, from: data) else {
+            summary.skipped = 1
+            summary.note = L10n.t("无法解析 JSON", "Could not parse the JSON")
+            return summary
+        }
+        func merge(_ incoming: [RepoRecord], into list: inout [RepoRecord]) {
+            for record in incoming {
+                if let index = list.firstIndex(where: { $0.fullName == record.fullName }) {
+                    list[index] = record
+                    summary.replaced += 1
+                } else {
+                    list.append(record)
+                    summary.added += 1
+                }
+            }
+        }
+        merge(payload.followed, into: &followed)
+        merge(payload.mine, into: &mine)
+        for (key, tags) in payload.userTags ?? [:] { userTags[key] = tags }
+        for (key, record) in payload.pendingBinds ?? [:] { pendingBinds[key] = record }
+        for (key, url) in payload.pendingAssets ?? [:] { pendingAssets[key] = url }
+        save()
+        return summary
+    }
+
+    /// One-tap reset: drop everything, including the stored file.
+    func removeAll() {
+        followed = []
+        mine = []
+        userTags = [:]
+        pendingBinds = [:]
+        pendingAssets = [:]
+        try? FileManager.default.removeItem(at: fileURL)
+        save()
+    }
+
     private struct Payload: Codable {
         var followed: [RepoRecord]
         var mine: [RepoRecord]
@@ -348,12 +398,28 @@ final class RepoIconResolver: ObservableObject {
     private init() {
         if let data = UserDefaults.standard.data(forKey: defaultsKey),
            let map = try? JSONDecoder().decode([String: String].self, from: data) {
-            icons = map
+            icons = map.filter { !Self.isBadImage($0.value) }
         }
     }
 
+    /// Never nil: fall back to the owner avatar (GitHub serves it at /<owner>.png) so a repo
+    /// without a usable README image still gets an icon instead of the placeholder.
     func icon(for record: RepoRecord) -> String? {
-        icons[record.fullName] ?? record.avatarURL
+        if let icon = icons[record.fullName], !Self.isBadImage(icon) { return icon }
+        if let avatar = record.avatarURL, !avatar.isEmpty { return avatar }
+        return "https://github.com/\(record.owner).png?size=200"
+    }
+
+    /// README badges (SVG / shields.io / badgen) cannot be decoded by UIImage and must never be
+    /// remembered as the repo's icon.
+    static func isBadImage(_ url: String) -> Bool {
+        let lower = url.lowercased()
+        if lower.hasSuffix(".svg") || lower.contains(".svg?") { return true }
+        for marker in ["shields.io", "badgen", "badge", "visitor-badge", "coveralls", "codecov",
+                       "travis-ci", "circleci", "github/workflows", "workflow_status"] {
+            if lower.contains(marker) { return true }
+        }
+        return false
     }
 
     func clear() {
@@ -382,7 +448,13 @@ final class RepoIconResolver: ObservableObject {
         guard let (data, _) = try? await URLSession.shared.data(for: request),
               let text = String(data: data, encoding: .utf8),
               let raw = Self.firstImage(in: text) else { return }
-        icons[repo.fullName] = Self.resolve(raw, ref: ref)
+        let resolved = Self.resolve(raw, ref: ref)
+        guard !Self.isBadImage(resolved), let imageURL = URL(string: resolved) else { return }
+        // Only remember an image that actually decodes; otherwise keep the avatar fallback.
+        guard let (imageData, _) = try? await URLSession.shared.data(from: imageURL),
+              let image = UIImage(data: imageData) else { return }
+        RemoteImageCache.shared.store(image, for: imageURL)
+        icons[repo.fullName] = resolved
         save()
     }
 
@@ -580,27 +652,20 @@ struct GitHubRepoView: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .submitLabel(.search)
-                    .padding(.vertical, 6)
+                    .padding(.vertical, 3)
                     .onSubmit { hideKeyboard(); Task { await model.startSearch() } }
                 TextField(L10n.t("仓库名", "Repo name"), text: $model.repoName)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .submitLabel(.search)
-                    .padding(.vertical, 6)
+                    .padding(.vertical, 3)
                     .onSubmit { hideKeyboard(); Task { await model.startSearch() } }
                 TextField(L10n.t("作者", "Author"), text: $model.author)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .submitLabel(.search)
-                    .padding(.vertical, 6)
+                    .padding(.vertical, 3)
                     .onSubmit { hideKeyboard(); Task { await model.startSearch() } }
-                Button(L10n.t("搜索", "Search")) {
-                    hideKeyboard()
-                    Task { await model.startSearch() }
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             VStack(spacing: 8) {
@@ -649,6 +714,13 @@ struct GitHubRepoView: View {
                         Task { await model.search(reset: true) }
                     }
                 }
+                Button(L10n.t("搜索", "Search")) {
+                    hideKeyboard()
+                    Task { await model.startSearch() }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .frame(width: 96)
             }
             .fixedSize()
         }
