@@ -199,6 +199,7 @@ final class RepoLibraryStore: ObservableObject {
     @Published private(set) var userTags: [String: [String]] = [:]
     @Published private(set) var pendingBinds: [String: RepoRecord] = [:]
     @Published private(set) var pendingAssets: [String: String] = [:]
+    @Published private(set) var hiddenRepos: Set<String> = []
 
     private let fileURL: URL
 
@@ -212,6 +213,19 @@ final class RepoLibraryStore: ObservableObject {
     func isMine(_ record: RepoRecord) -> Bool { mine.contains { $0.fullName == record.fullName } }
     func isInLibrary(_ record: RepoRecord) -> Bool {
         followed.contains { $0.fullName == record.fullName } || mine.contains { $0.fullName == record.fullName }
+    }
+
+    func isRepoHidden(_ record: RepoRecord) -> Bool {
+        hiddenRepos.contains(record.fullName)
+    }
+
+    func setRepoHidden(_ record: RepoRecord, hidden: Bool) {
+        if hidden {
+            hiddenRepos.insert(record.fullName)
+        } else {
+            hiddenRepos.remove(record.fullName)
+        }
+        save()
     }
 
     func toggleFollow(_ record: RepoRecord) {
@@ -308,7 +322,8 @@ final class RepoLibraryStore: ObservableObject {
 
     func exportJSON() -> String {
         let payload = Payload(followed: followed, mine: mine, userTags: userTags,
-                              pendingBinds: pendingBinds, pendingAssets: pendingAssets)
+                              pendingBinds: pendingBinds, pendingAssets: pendingAssets,
+                              hiddenRepos: Array(hiddenRepos))
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         guard let data = try? encoder.encode(payload),
@@ -341,6 +356,7 @@ final class RepoLibraryStore: ObservableObject {
         for (key, tags) in payload.userTags ?? [:] { userTags[key] = tags }
         for (key, record) in payload.pendingBinds ?? [:] { pendingBinds[key] = record }
         for (key, url) in payload.pendingAssets ?? [:] { pendingAssets[key] = url }
+        for name in payload.hiddenRepos ?? [] { hiddenRepos.insert(name) }
         save()
         return summary
     }
@@ -352,6 +368,7 @@ final class RepoLibraryStore: ObservableObject {
         userTags = [:]
         pendingBinds = [:]
         pendingAssets = [:]
+        hiddenRepos = []
         try? FileManager.default.removeItem(at: fileURL)
         save()
     }
@@ -362,6 +379,7 @@ final class RepoLibraryStore: ObservableObject {
         var userTags: [String: [String]]?
         var pendingBinds: [String: RepoRecord]?
         var pendingAssets: [String: String]?
+        var hiddenRepos: [String]?
     }
 
     private func load() {
@@ -372,11 +390,13 @@ final class RepoLibraryStore: ObservableObject {
         userTags = payload.userTags ?? [:]
         pendingBinds = payload.pendingBinds ?? [:]
         pendingAssets = payload.pendingAssets ?? [:]
+        hiddenRepos = Set(payload.hiddenRepos ?? [])
     }
 
     private func save() {
         let payload = Payload(followed: followed, mine: mine, userTags: userTags,
-                              pendingBinds: pendingBinds, pendingAssets: pendingAssets)
+                              pendingBinds: pendingBinds, pendingAssets: pendingAssets,
+                              hiddenRepos: Array(hiddenRepos))
         guard let data = try? JSONEncoder().encode(payload) else { return }
         try? data.write(to: fileURL, options: .atomic)
     }
@@ -562,7 +582,7 @@ struct GitHubRepoView: View {
     @ObservedObject private var repoIcons = RepoIconResolver.shared
     @ObservedObject private var provenance = GitHubProvenanceStore.shared
     @ObservedObject private var tabReset = TabResetCenter.shared
-    @State private var repoListScrolled = false
+    @StateObject private var scrollHandle = ListScrollHandle()
     @State private var detail: GitHubRepoSummary? = nil
     @State private var bindTarget: RepoRecord? = nil
     @State private var tagEditTarget: RepoRecord? = nil
@@ -580,18 +600,16 @@ struct GitHubRepoView: View {
                 searchCard
                 listButtons
 
-                ScrollViewReader { proxy in
-                    Group {
-                        switch model.listMode {
-                        case .search:
-                            searchResults
-                        case .library:
-                            savedList
-                        }
+                Group {
+                    switch model.listMode {
+                    case .search:
+                        searchResults
+                    case .library:
+                        savedList
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .onChange(of: tabReset.tick[4]) { _ in handleRepoReset(proxy: proxy) }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .onChange(of: tabReset.tick[4]) { _ in handleRepoReset() }
             }
             .simultaneousGesture(TapGesture().onEnded { hideKeyboard() })
             .navigationBarTitleDisplayMode(.inline)
@@ -722,12 +740,26 @@ struct GitHubRepoView: View {
                         Task { await model.search(reset: true) }
                     }
                 }
-                Button(L10n.t("搜索", "Search")) {
-                    hideKeyboard()
-                    Task { await model.startSearch() }
+                HStack(spacing: 6) {
+                    Button(L10n.t("清空", "Clear")) {
+                        model.appName = ""
+                        model.repoName = ""
+                        model.author = ""
+                        model.results = []
+                        model.hasMore = false
+                        hideKeyboard()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity)
+                    Button(L10n.t("搜索", "Search")) {
+                        hideKeyboard()
+                        Task { await model.startSearch() }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
                 .frame(width: 128)
             }
             .fixedSize()
@@ -744,7 +776,8 @@ struct GitHubRepoView: View {
     private var allLibraryRecords: [RepoRecord] {
         var seen = Set<String>()
         var out: [RepoRecord] = []
-        for record in library.mine + library.followed where !seen.contains(record.fullName) {
+        for record in library.mine + library.followed
+            where !library.isRepoHidden(record) && !seen.contains(record.fullName) {
             seen.insert(record.fullName)
             out.append(record)
         }
@@ -894,7 +927,7 @@ struct GitHubRepoView: View {
                 .listStyle(.plain)
                 .scrollDismissesKeyboard(.immediately)
                 .refreshable { await model.search(reset: true) }
-                .trackVerticalScroll($repoListScrolled)
+                .background(ListScrollProbe(handle: scrollHandle))
             }
         }
     }
@@ -977,19 +1010,14 @@ struct GitHubRepoView: View {
                 }
                 .listStyle(.plain)
                 .scrollDismissesKeyboard(.immediately)
-                .trackVerticalScroll($repoListScrolled)
+                .background(ListScrollProbe(handle: scrollHandle))
             }
         }
     }
 
-    private func handleRepoReset(proxy: ScrollViewProxy) {
-        if repoListScrolled {
-            if model.listMode == .search, let first = model.results.first {
-                withAnimation { proxy.scrollTo(first.id, anchor: .top) }
-            } else if let first = filteredLibrary.first {
-                withAnimation { proxy.scrollTo(first.fullName, anchor: .top) }
-            }
-            repoListScrolled = false
+    private func handleRepoReset() {
+        if scrollHandle.isScrolled() {
+            scrollHandle.scrollToTop()
             return
         }
         if selectedTag != nil {

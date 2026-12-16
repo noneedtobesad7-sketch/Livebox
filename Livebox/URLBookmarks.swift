@@ -10,6 +10,7 @@ struct URLBookmark: Codable, Identifiable, Hashable {
     var title: String
     var urlString: String
     var date: Date = Date()
+    var hidden: Bool? = nil
 }
 
 @MainActor
@@ -35,6 +36,16 @@ final class URLBookmarkStore: ObservableObject {
 
     func remove(_ bookmark: URLBookmark) {
         bookmarks.removeAll { $0.id == bookmark.id }
+        save()
+    }
+
+    func isHidden(_ bookmark: URLBookmark) -> Bool {
+        bookmarks.first(where: { $0.id == bookmark.id })?.hidden == true
+    }
+
+    func setHidden(_ bookmark: URLBookmark, hidden: Bool) {
+        guard let index = bookmarks.firstIndex(where: { $0.id == bookmark.id }) else { return }
+        bookmarks[index].hidden = hidden
         save()
     }
 

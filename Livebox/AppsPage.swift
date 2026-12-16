@@ -114,7 +114,7 @@ struct InstalledAppsView: View {
     @State private var manualTarget: LocalApp? = nil
     @State private var shareURL: URL? = nil
     @State private var didCheckUpdates = false
-    @State private var appsListScrolled = false
+    @StateObject private var scrollHandle = ListScrollHandle()
     @State private var updateSheetItems: [AppUpdateSheetItem] = []
     @State private var showUpdatesSheet = false
     @ObservedObject private var tabReset = TabResetCenter.shared
@@ -314,10 +314,8 @@ struct InstalledAppsView: View {
 
                 segmented
                 searchRow
-                ScrollViewReader { proxy in
-                    content
-                        .onChange(of: tabReset.tick[1]) { _ in handleAppsTabReset(proxy: proxy) }
-                }
+                content
+                    .onChange(of: tabReset.tick[1]) { _ in handleAppsTabReset() }
             }
             .sheet(isPresented: $showUpdatesSheet) {
                 AppUpdatesSheet(items: updateSheetItems,
@@ -630,7 +628,7 @@ struct InstalledAppsView: View {
                 .padding()
             }
             .refreshable { await pullRefresh() }
-            .trackVerticalScroll($appsListScrolled)
+            .background(ListScrollProbe(handle: scrollHandle))
         } else {
             List {
                 ForEach(shownApps) { app in
@@ -681,16 +679,13 @@ struct InstalledAppsView: View {
             }
             .listStyle(.plain)
             .refreshable { await pullRefresh() }
-            .trackVerticalScroll($appsListScrolled)
+            .background(ListScrollProbe(handle: scrollHandle))
         }
     }
 
-    private func handleAppsTabReset(proxy: ScrollViewProxy) {
-        if appsListScrolled {
-            if let first = shownApps.first {
-                withAnimation { proxy.scrollTo(first.bundleID, anchor: .top) }
-            }
-            appsListScrolled = false
+    private func handleAppsTabReset() {
+        if scrollHandle.isScrolled() {
+            scrollHandle.scrollToTop()
             return
         }
         if !searchText.isEmpty {

@@ -111,14 +111,13 @@ struct DebugLogView: View {
     @ObservedObject var logger = Logger.shared
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var tabReset = TabResetCenter.shared
-    @State private var logListScrolled = false
+    @StateObject private var scrollHandle = ListScrollHandle()
     @State private var subpageToken = UUID()
 
     var body: some View {
         let lines = logger.logs
             .split(separator: "\n", omittingEmptySubsequences: false)
             .reversed()
-        ScrollViewReader { proxy in
         List {
             if lines.isEmpty {
                 Text(L10n.t("暂无日志", "No logs yet"))
@@ -131,14 +130,11 @@ struct DebugLogView: View {
                 }
             }
         }
-        .trackVerticalScroll($logListScrolled)
+        .background(ListScrollProbe(handle: scrollHandle))
         .onChange(of: tabReset.tick[3]) { _ in
             guard TabResetCenter.shared.isSettingsSubpageTop(subpageToken) else { return }
-            if logListScrolled {
-                if !logger.logs.isEmpty {
-                    withAnimation { proxy.scrollTo(0, anchor: .top) }
-                }
-                logListScrolled = false
+            if scrollHandle.isScrolled() {
+                scrollHandle.scrollToTop()
             } else {
                 dismiss()
             }
@@ -157,7 +153,6 @@ struct DebugLogView: View {
                     logger.clear()
                 } label: { Image(systemName: "trash") }
             }
-        }
         }
     }
 }

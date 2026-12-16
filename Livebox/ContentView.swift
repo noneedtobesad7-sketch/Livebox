@@ -385,7 +385,7 @@ struct StoreView: View {
     @ObservedObject var viewModel: AppStoreViewModel
     @EnvironmentObject var downloadManager: DownloadManager
     @State private var storeDetailTarget: AppItem?
-    @State private var storeListScrolled = false
+    @StateObject private var scrollHandle = ListScrollHandle()
     @ObservedObject private var tabReset = TabResetCenter.shared
 
     private func isFeed(_ repo: SavedRepo) -> Bool {
@@ -513,7 +513,6 @@ struct StoreView: View {
     /// One rounded card per row, no system grouped background: that removes the double
     /// block that used to overlap at the top of the list.
     private var listBody: some View {
-        ScrollViewReader { proxy in
         List {
                 if viewModel.isLoading && viewModel.fetchTotal > 0 {
                     VStack(alignment: .leading, spacing: 6) {
@@ -562,17 +561,13 @@ struct StoreView: View {
                 await viewModel.fetchAllRepos()
                 SourceRefresh.markFetched()
             }
-            .trackVerticalScroll($storeListScrolled)
-            .onChange(of: tabReset.tick[0]) { _ in handleStoreTabReset(proxy: proxy) }
-        }
+            .background(ListScrollProbe(handle: scrollHandle))
+            .onChange(of: tabReset.tick[0]) { _ in handleStoreTabReset() }
     }
 
-    private func handleStoreTabReset(proxy: ScrollViewProxy) {
-        if storeListScrolled {
-            if let first = shownApps.first {
-                withAnimation { proxy.scrollTo(first.id, anchor: .top) }
-            }
-            storeListScrolled = false
+    private func handleStoreTabReset() {
+        if scrollHandle.isScrolled() {
+            scrollHandle.scrollToTop()
             return
         }
         if viewModel.selectedRepoID != nil {
@@ -912,7 +907,7 @@ struct DirectDownloadView: View {
     @State private var showAddBookmark = false
     @State private var browsingBookmark: URLBookmark?
     @State private var pendingBookmark: URLBookmark?
-    @State private var downloadListScrolled = false
+    @StateObject private var scrollHandle = ListScrollHandle()
     @ObservedObject private var tabReset = TabResetCenter.shared
 
     private func stagedShareCopy(_ file: URL) -> URL {
@@ -1067,10 +1062,9 @@ struct DirectDownloadView: View {
         .contentShape(Rectangle())
     }
 
-    private func handleDownloadTabReset(proxy: ScrollViewProxy) {
-        if downloadListScrolled {
-            withAnimation { proxy.scrollTo("downloadTop", anchor: .top) }
-            downloadListScrolled = false
+    private func handleDownloadTabReset() {
+        if scrollHandle.isScrolled() {
+            scrollHandle.scrollToTop()
             return
         }
         if fileScope != .downloads {
@@ -1080,6 +1074,10 @@ struct DirectDownloadView: View {
         if !urlString.isEmpty {
             urlString = ""
         }
+    }
+
+    private var visibleBookmarks: [URLBookmark] {
+        bookmarkStore.bookmarks.filter { $0.hidden != true }
     }
 
     private var activeFiles: [URL] {
@@ -1100,7 +1098,6 @@ struct DirectDownloadView: View {
                     .padding(.horizontal)
                     .padding(.top, 4)
                     .padding(.bottom, 4)
-            ScrollViewReader { proxy in
             List {
                 Section {
                     TextField("https://example.com/app.ipa", text: $urlString)
@@ -1120,14 +1117,14 @@ struct DirectDownloadView: View {
                     } header: { Text("Active Downloads") }
                 }
                 Section {
-                    if bookmarkStore.bookmarks.isEmpty {
+                    if visibleBookmarks.isEmpty {
                         Text(L10n.t("还没有外链收藏，点右上角 + 添加。", "No saved links yet. Tap + to add one."))
                             .font(.caption)
                             .foregroundColor(.secondary)
                     } else {
                         ScrollView {
                             VStack(spacing: 0) {
-                                ForEach(bookmarkStore.bookmarks) { bookmark in
+                                ForEach(visibleBookmarks) { bookmark in
                                     bookmarkRow(bookmark)
                                         .onTapGesture {
                                             browsingBookmark = bookmark
@@ -1154,7 +1151,7 @@ struct DirectDownloadView: View {
                             }
                         }
                         .frame(height: 180)
-                        .scrollDisabled(bookmarkStore.bookmarks.count <= 3)
+                        .scrollDisabled(visibleBookmarks.count <= 3)
                         .listRowSeparator(.hidden)
                     }
                 } header: {
@@ -1265,9 +1262,8 @@ struct DirectDownloadView: View {
                     Text(footerSummary)
                 }
             }
-            .trackVerticalScroll($downloadListScrolled)
-            .onChange(of: tabReset.tick[2]) { _ in handleDownloadTabReset(proxy: proxy) }
-            }
+            .background(ListScrollProbe(handle: scrollHandle))
+            .onChange(of: tabReset.tick[2]) { _ in handleDownloadTabReset() }
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1581,7 +1577,7 @@ struct SettingsView: View {
     @AppStorage("kFileLevelUpdate") private var fileLevelUpdateEnabled = false
     @ObservedObject private var cacheManager = CacheManager.shared
     @ObservedObject private var tabReset = TabResetCenter.shared
-    @State private var settingsListScrolled = false
+    @StateObject private var scrollHandle = ListScrollHandle()
     @AppStorage("kUpdateCheckSeconds") private var updateCheckSeconds = 28800
     @AppStorage("kUpdateCheckSeconds2") private var updateCheckSeconds2 = 28800
     @AppStorage("kSkipRefreshWithoutToken") private var skipRefreshWithoutToken = true
@@ -1664,11 +1660,10 @@ struct SettingsView: View {
                 cacheSection
         aboutSection
             }
-            .trackVerticalScroll($settingsListScrolled)
-            .onChange(of: tabReset.tick[3]) { _ in handleSettingsTabReset(proxy: proxy) }
+            .background(ListScrollProbe(handle: scrollHandle))
+            .onChange(of: tabReset.tick[3]) { _ in handleSettingsTabReset() }
             .onChange(of: tabReset.settingsSubpageDepth) { oldDepth, newDepth in
                 if oldDepth > 0, newDepth == 0, let section = tabReset.settingsReturnSection {
-                    settingsListScrolled = true
                     withAnimation { proxy.scrollTo(section, anchor: .top) }
                 }
             }
@@ -1764,13 +1759,12 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var appearanceSection: some View {
-                Section("Appearance") {
+                Section(L10n.t("外观与语言", "Appearance & Language")) {
                     Picker("Language", selection: $appLanguage) {
                         Text("Follow System").tag("system")
                         Text("简体中文").tag("zh-Hans")
                         Text("English").tag("en")
                     }
-                    .id("settingsTop")
                     Picker("Theme", selection: $appTheme) {
                         Text("Follow System").tag("system")
                         Text("Light").tag("light")
@@ -1838,12 +1832,11 @@ struct SettingsView: View {
         }
     }
 
-    private func handleSettingsTabReset(proxy: ScrollViewProxy) {
+    private func handleSettingsTabReset() {
         // A pushed subpage (manage sources / recent log / licenses) handles its own tick.
         guard tabReset.settingsSubpageDepth == 0 else { return }
-        if settingsListScrolled {
-            withAnimation { proxy.scrollTo("settingsTop", anchor: .top) }
-            settingsListScrolled = false
+        if scrollHandle.isScrolled() {
+            scrollHandle.scrollToTop()
         }
     }
 
@@ -2136,14 +2129,16 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var repositoriesSection: some View {
-                Section(L10n.t("IPA来源", "IPA Sources")) {
+                Section {
                     NavigationLink(L10n.t("管理来源", "Manage sources")) { RepoManagementView(viewModel: viewModel, parentID: nil) }
-                        .id("secSources")
                     Picker(L10n.t("来源排序", "Sort sources"), selection: $viewModel.repoSortOrder) {
                         ForEach(RepoSortOption.allCases) { option in
                             Text(SettingsView.repoSortLabel(option)).tag(option)
                         }
                     }
+                } header: {
+                    Text(L10n.t("IPA来源", "IPA Sources"))
+                        .id("secSources")
                 }
     }
 
@@ -2264,7 +2259,7 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var logsSection: some View {
-        Section(L10n.t("日志", "Logs")) {
+        Section {
             Toggle(L10n.t("记录日志", "Enable logging"), isOn: $loggingEnabled)
             HStack {
                 Text(L10n.t("当前占用", "Size"))
@@ -2275,7 +2270,6 @@ struct SettingsView: View {
             NavigationLink(L10n.t("查看最近日志", "Recent log")) {
                 DebugLogView()
             }
-            .id("secLogs")
             ShareLink(item: Logger.shared.exportURL()) {
                 Text(L10n.t("导出日志", "Export log"))
             }
@@ -2284,11 +2278,15 @@ struct SettingsView: View {
             } label: {
                 Text(L10n.t("清空日志", "Clear log"))
             }
+        } header: {
+            Text(L10n.t("日志", "Logs"))
+                .id("secLogs")
         }
     }
 
     @ViewBuilder private var aboutSection: some View {
-                Section("About") {
+                Section {
+                    
                     HStack {
                         Link(destination: URL(string: "https://github.com/noneedtobesad7-sketch/Livebox")!) {
                             Text("Livebox \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0")")
@@ -2307,7 +2305,6 @@ struct SettingsView: View {
                     NavigationLink(L10n.t("开源许可", "Open Source Licenses")) {
                         LicensesView()
                     }
-                    .id("secAbout")
                     #if DEBUG
                     NavigationLink("Debug Logs") { DebugLogView() }
                     #endif
@@ -2317,6 +2314,9 @@ struct SettingsView: View {
                     } label: {
                         Text(L10n.t("一键重置 Livebox", "Reset Livebox"))
                     }
+                } header: {
+                    Text("About")
+                        .id("secAbout")
                 }
     }
 
@@ -2347,11 +2347,10 @@ struct LicensesView: View {
 
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var tabReset = TabResetCenter.shared
-    @State private var licensesScrolled = false
+    @StateObject private var scrollHandle = ListScrollHandle()
     @State private var subpageToken = UUID()
 
     var body: some View {
-        ScrollViewReader { proxy in
         List {
             Section("Livebox") {
                 Text("MIT License · Copyright (c) 2025 Alexey Olendor")
@@ -2380,12 +2379,11 @@ struct LicensesView: View {
                 Link("LiveContainer", destination: URL(string: "https://github.com/LiveContainer/LiveContainer")!)
             }
         }
-        .trackVerticalScroll($licensesScrolled)
+        .background(ListScrollProbe(handle: scrollHandle))
         .onChange(of: tabReset.tick[3]) { _ in
             guard TabResetCenter.shared.isSettingsSubpageTop(subpageToken) else { return }
-            if licensesScrolled {
-                withAnimation { proxy.scrollTo("licensesTop", anchor: .top) }
-                licensesScrolled = false
+            if scrollHandle.isScrolled() {
+                scrollHandle.scrollToTop()
             } else {
                 dismiss()
             }
@@ -2393,7 +2391,6 @@ struct LicensesView: View {
         .onAppear { TabResetCenter.shared.activateSettingsSubpage(token: subpageToken, section: "secAbout") }
         .onDisappear { TabResetCenter.shared.deactivateSettingsSubpage(token: subpageToken) }
         .navigationTitle(L10n.t("开源许可", "Open Source Licenses"))
-        }
     }
 }
 
@@ -2448,7 +2445,7 @@ struct RepoManagementView: View {
     @State private var showAdd = false; @State private var showCopyAlert = false; @State private var pendingCopyRepo: SavedRepo? = nil; @State private var copyMode: CopyMode = .json
     @State private var showRenameAlert = false; @State private var renameText = ""; @State private var pendingRenameRepo: SavedRepo? = nil; @State private var showMoveSheet = false; @State private var pendingMoveRepo: SavedRepo? = nil
     @State private var isEditing = false
-    @State private var manageListScrolled = false
+    @StateObject private var scrollHandle = ListScrollHandle()
     @State private var subpageToken = UUID()
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var tabReset = TabResetCenter.shared
@@ -2503,12 +2500,20 @@ struct RepoManagementView: View {
             .frame(width: 30, height: 30)
             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
-                Text(record.name).lineLimit(1)
+                Text(record.name)
+                    .foregroundColor(library.isRepoHidden(record) ? .secondary : .primary)
+                    .lineLimit(1)
                 Text(record.fullName).font(.caption).foregroundColor(.secondary).lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            Spacer(minLength: 8)
+            Toggle("", isOn: Binding(
+                get: { !library.isRepoHidden(record) },
+                set: { on in library.setRepoHidden(record, hidden: !on) }
+            )).labelsHidden().fixedSize()
         }
         .frame(height: rowHeight)
+        .padding(.trailing, 6)
     }
 
     private var allBookmarks: [URLBookmark] {
@@ -2621,6 +2626,7 @@ struct RepoManagementView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
                 Text(bookmark.title)
+                    .foregroundColor(bookmarkStore.isHidden(bookmark) ? .secondary : .primary)
                     .lineLimit(1)
                 Text(bookmark.urlString)
                     .font(.caption)
@@ -2629,6 +2635,10 @@ struct RepoManagementView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Spacer(minLength: 8)
+            Toggle("", isOn: Binding(
+                get: { !bookmarkStore.isHidden(bookmark) },
+                set: { on in bookmarkStore.setHidden(bookmark, hidden: !on) }
+            )).labelsHidden().fixedSize()
         }
         .frame(height: rowHeight)
         .padding(.trailing, 6)
@@ -2674,7 +2684,6 @@ struct RepoManagementView: View {
     }
 
     var body: some View {
-        ScrollViewReader { proxy in
         List {
             if parentID == nil {
                 Section {
@@ -2693,7 +2702,6 @@ struct RepoManagementView: View {
                         .padding(.trailing, 8)
                     }
                     .frame(height: listHeight(libraryRecords.count))
-                    .id("manageTop")
                 } header: {
                     SourceGroupHeader(
                         title: L10n.t("我的仓库", "My repos"),
@@ -2778,8 +2786,8 @@ struct RepoManagementView: View {
                 }
             }
         }
-        .trackVerticalScroll($manageListScrolled)
-        .onChange(of: tabReset.tick[3]) { _ in handleManageTabReset(proxy: proxy) }
+        .background(ListScrollProbe(handle: scrollHandle))
+        .onChange(of: tabReset.tick[3]) { _ in handleManageTabReset() }
         .navigationTitle(L10n.t("管理来源", "Manage sources"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .navigationBarTrailing) { HStack {
@@ -2797,14 +2805,12 @@ struct RepoManagementView: View {
         .confirmationDialog("Copy Options", isPresented: $showCopyAlert, titleVisibility: .visible) { Button("Copy All") { performCopy(all: true) }; Button("Only Enabled") { performCopy(all: false) }; Button("Cancel", role: .cancel) { pendingCopyRepo = nil } } message: { Text("This item contains disabled content.") }
         .onAppear { TabResetCenter.shared.activateSettingsSubpage(token: subpageToken, section: "secSources") }
         .onDisappear { TabResetCenter.shared.deactivateSettingsSubpage(token: subpageToken) }
-        }
     }
 
-    private func handleManageTabReset(proxy: ScrollViewProxy) {
+    private func handleManageTabReset() {
         guard TabResetCenter.shared.isSettingsSubpageTop(subpageToken) else { return }
-        if manageListScrolled {
-            withAnimation { proxy.scrollTo("manageTop", anchor: .top) }
-            manageListScrolled = false
+        if scrollHandle.isScrolled() {
+            scrollHandle.scrollToTop()
         } else {
             dismiss()
         }
@@ -2838,7 +2844,7 @@ struct AddRepoSheet: View {
         }
     }
 
-    @State private var target: Target = .sources
+    @State private var target: Target = .library
     @State private var mode = 0
     @State private var textInput = ""
     @State private var folderName = ""
@@ -3531,47 +3537,34 @@ extension View {
 
 // MARK: - Marquee text
 
-private struct MarqueeWidthKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
-}
-
-/// Single-line text that scrolls horizontally when it does not fit its container (news-ticker
-/// style), so long localized tab titles stay readable.
+/// Single-line ticker text: gently sways when it fits, scrolls when it overflows. Used for the
+/// four tabs in the Add sheet so every localized title moves, not only the long English ones.
 struct MarqueeText: View {
     let text: String
     var selected: Bool = false
-    @State private var textWidth: CGFloat = 0
-    @State private var animate = false
 
     var body: some View {
-        GeometryReader { geo in
-            let overflow = max(0, textWidth - geo.size.width + 4)
-            Text(text)
-                .font(.subheadline.weight(selected ? .semibold : .regular))
-                .foregroundColor(selected ? Color.accentColor : Color.primary)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .background(
-                    GeometryReader { proxy in
-                        Color.clear.preference(key: MarqueeWidthKey.self, value: proxy.size.width)
-                    }
-                )
-                .offset(x: animate && overflow > 0 ? -overflow : 0)
-                .frame(width: geo.size.width, alignment: .leading)
-                .clipped()
-                .onPreferenceChange(MarqueeWidthKey.self) { width in
-                    textWidth = width
-                    let over = max(0, width - geo.size.width + 4)
-                    if over > 0, !animate {
-                        withAnimation(.linear(duration: max(1.2, Double(over) / 28)).repeatForever(autoreverses: true)) {
-                            animate = true
-                        }
-                    } else if over <= 0 {
-                        animate = false
-                    }
-                }
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { context in
+            GeometryReader { geo in
+                let font = UIFont.systemFont(ofSize: 15, weight: selected ? .semibold : .regular)
+                let measured = (text as NSString).size(withAttributes: [.font: font]).width
+                let overflow = max(0, measured + 16 - geo.size.width)
+                let travel = overflow > 0 ? overflow : 12
+                let period = max(1.6, Double(travel) / 22.0) * 2
+                let phase = (context.date.timeIntervalSinceReferenceDate
+                    .truncatingRemainder(dividingBy: period)) / period
+                let triangle = phase < 0.5 ? phase * 2 : (1 - phase) * 2
+                Text(text)
+                    .font(.subheadline.weight(selected ? .semibold : .regular))
+                    .foregroundColor(selected ? Color.accentColor : Color.primary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.leading, 16)
+                    .offset(x: -CGFloat(triangle) * travel)
+                    .frame(width: geo.size.width, alignment: .leading)
+                    .clipped()
+            }
+            .frame(height: 20)
         }
-        .frame(height: 20)
     }
 }
