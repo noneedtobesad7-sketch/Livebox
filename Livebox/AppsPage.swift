@@ -119,6 +119,7 @@ struct InstalledAppsView: View {
     @State private var showUpdatesSheet = false
     @ObservedObject private var tabReset = TabResetCenter.shared
     @ObservedObject private var provenance = GitHubProvenanceStore.shared
+    @ObservedObject private var library = RepoLibraryStore.shared
     @State private var didScanSources = false
     @State private var isScanning = false
     @State private var showMultitaskGuide = false
@@ -170,6 +171,7 @@ struct InstalledAppsView: View {
         // Repo "bind as a new app" entries: shown immediately (before installation) with the
         // repo's name/icon; once an ipa is downloaded they turn into a normal bundle-ID binding.
         for (fullName, record) in RepoLibraryStore.shared.pendingBinds {
+            guard !library.isPendingBindHidden(record) else { continue }
             let pseudoID = "pending:\(fullName)"
             guard !installedIDs.contains(pseudoID) else { continue }
             list.append(LocalApp(name: record.name,

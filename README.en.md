@@ -46,7 +46,7 @@ Livebox itself is a guest running inside LiveContainer, so the UI and the instal
 
 **Repos (GitHub repositories)**
 
-- Search GitHub repositories (app name / repo name / author); 10 results per page, "Load more" keeps going
+- Search GitHub repositories (app name / repo name / author); 10 results per page, "Load more" keeps going; the buttons on the right are Clear (red X) and Search (magnifying glass)
 - **Tags**: Emulator / Music / Video / Tools / Games / Sideload — tap to search that topic, tap again for all
 - **Only ipa**: keep only repos whose releases contain a `.ipa` asset (checks each repo's releases; a token is recommended)
 - Sort: best match / Star / recently updated
@@ -56,6 +56,9 @@ Livebox itself is a guest running inside LiveContainer, so the UI and the instal
 - "My repos" rows: swipe right to Bind / Unbind, swipe left to Add / Remove tags, long press to Remove repo; bound repos show "Bound"
 - Tags = the 6 fixed tags (matched against repo topics) + your own tags; they filter "My repos" only and do not affect search
 - Downloads and installs from Repos/Store do **not** automatically write a binding or "My repos" entry; binding is always a manual action
+- **Trending**: when no app list is shown (empty search / empty My repos) GitHub trending cards are shown, filterable by Today / This week / This month, programming language and spoken language (Chinese, English, Japanese, ...); results are cached per day and tapping a card opens the repo detail. Hidden while an app list is visible
+- Top-right **Add** sheet defaults to "My repos" and also offers My sources / My bindings / My external links; the four tabs are rounded segmented buttons (the selected tab widens to show its full title). My repos: one repo link or `owner/repo` per line; My sources: one source URL per line; My bindings: binding JSON; My external links: name + URL
+- Settings › Manage sources can hide repos/links (show switch), enable/disable source files (source switch) and show/hide bound apps (binding switch); the "My repos" list hides hidden repos
 
 **Store**
 
@@ -69,10 +72,11 @@ Livebox itself is a guest running inside LiveContainer, so the UI and the instal
 **My Apps**
 
 - Two tabs only: **Bound / Unbound**. Bound means a confirmed GitHub binding; sources and external links no longer decide the category
-- Bound rows: swipe right to **Unbind**; bound apps that are not installed are listed too (grey icon + "Not installed", Download → Install)
+- Bound rows: swipe right to **Unbind** (works for uninstalled bound apps and repo "bind as new app" pending entries too); bound apps that are not installed are listed too (grey icon + "Not installed", Download → Install)
+- The switch in Settings › Manage sources › My bindings hides a bound app: it disappears from "Bound" (and does not move to "Unbound"), the binding is kept, update checks are paused, and it can be shown again from Manage sources
 - Row button: **Download → Install → Latest** with progress; bulk Update All / Install All
 - "Refresh sources" only refreshes sources containing these apps; "Check updates" only checks installed apps and pulls GitHub Releases
-- Long press an app: search by name / bundle ID; bind an update source manually; re-confirm the update source; roll back to the old ipa / full snapshot; share `LCAppInfo.plist`; file-level install/update (when the switch is on and multitask is off); delete the app
+- Long press an app: search by name / bundle ID in the Repos tab (jumps there and fills the search field); bind an update source manually; re-confirm the update source; roll back to the old ipa / full snapshot; share `LCAppInfo.plist`; file-level install/update (when the switch is on and multitask is off); delete the app
 
 **Download manager**
 
@@ -97,11 +101,11 @@ Livebox itself is a guest running inside LiveContainer, so the UI and the instal
 
 - **GitHub Token**: save / verify / delete; no automatic check on entering Settings, verify manually
 - **Repos**: translation status (with the reason when disabled)
-- **IPA sources**: manage sources (files / bindings / external links), source sort, two refresh intervals, automatic refresh
-- **App**: include pre-releases in update checks, backup and snapshot settings
+- **IPA Sources**: manage sources (My repos / My sources / My bindings / My external links; every row has a green switch meaning show/hide, enable/disable source, show/hide bound app respectively), source sort, automatic refresh
+- **App**: backup and snapshot settings
 - **Livebox status**: multitask status; **Experimental file-level install & update** switch (cannot be enabled while multitask is on)
-- **Cache**: shows the current cache size and clears it (icons, translations, web/URL requests, source-scan/release results, WebView cache, temp folders; downloads, backups and logs are untouched)
-- **Data restore**: export / import my repos, sources, bindings and external links (JSON)
+- **Cache**: shows the current cache size and clears it (icons, translations, web/URL requests, source-scan/release results, trending cache, WebView cache, temp folders; downloads, backups and logs are untouched)
+- **Data restore**: export / import my repos, sources, bindings and external links (JSON; my repos / my sources / my external links also accept one repo link or URL per line; legacy external-link JSON is accepted)
 - **Logs**: toggle, size, view, export, clear
 - **About**: check for self-updates (checked automatically on launch; a new build can be queued as a download task), reset default sources, one-tap reset (clears sources, repos, bindings, token, folders and settings; keeps downloaded ipas, backups and snapshots)
 
@@ -109,7 +113,8 @@ Livebox itself is a guest running inside LiveContainer, so the UI and the instal
 
 - Bilingual UI (follow system / 简体中文 / English), dark mode
 - **On-device translation** for Store / Repos descriptions (Apple Translation framework, target follows the app language, results cached; requires iOS 18+)
-- Logs: installs, polling, archiving, GitHub calls and rate limits, source fetch failures, icon sources, translation failures, cache clears, self-update checks
+- Logs: installs, polling, archiving, GitHub calls and rate limits, source fetch failures, icon sources, translation failures, cache clears, trending fetches, self-update checks
+- Tapping the current bottom tab again: scrolls to the top / clears filters / returns to the main grid (Repos: top first, then clears "My repos" selection and tags, then the search bar); settings subpages (Manage sources / Recent logs / Licenses) scroll to their own top first, then return to Settings at that section's header, then to the top of Settings
 - Settings › Open-source licenses: Livebox (based on LBox, MIT), ZIPFoundation (MIT), LiveContainer
 
 ## Requirements
@@ -264,6 +269,8 @@ Settings › Logs › Export log and send `app.log` (home path is replaced with 
 | **2.7.0 – 2.7.4** | GitHub Repos tab (search/tags/sort/detail/library), saved links and in-app browser, download states |
 | **2.8.0 – 2.8.2** | Bound-first apps, two app tabs, store source buttons / swipe bind / swipe-to-detail, repo tags and swipe binding, on-device translation, cache clearing, tab reset |
 | **2.8.3 – 2.8.7** | Binding before install, three-row repo search and README description box, saved links unified with bookmarks, launch self-update check with download task, disk icon cache, Repos settings section (translation status), My Repos data restore, cache/reset completeness |
+| **2.8.8 – 2.9.0** | Repos tab reset and absolute top, icon search/clear buttons, four green switches in Manage sources, segmented Add sheet defaulting to My repos, show/hide for repos/links/bindings, pending bindings in Manage sources and swipe unbind, Repos trending (today/week/month + programming and spoken language via GitHub Trending), line-based data restore, cache clearing completeness |
+| **2.9.1** | Green show switch for pending bindings (uninstalled bound apps); README updated |
 
 Full notes: [Releases](https://github.com/noneedtobesad7-sketch/Livebox/releases).
 

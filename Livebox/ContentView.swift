@@ -2538,13 +2538,21 @@ struct RepoManagementView: View {
             .frame(width: 30, height: 30)
             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
-                Text(record.name).lineLimit(1)
+                Text(record.name)
+                    .foregroundColor(library.isPendingBindHidden(record) ? .secondary : .primary)
+                    .lineLimit(1)
                 Text(record.fullName).font(.caption).foregroundColor(.secondary).lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Text(L10n.t("未安装", "Not installed"))
                 .font(.caption2)
                 .foregroundColor(.orange)
+            Toggle("", isOn: Binding(
+                get: { !library.isPendingBindHidden(record) },
+                set: { on in library.setPendingBindHidden(record, hidden: !on) }
+            ))
+            .labelsHidden()
+            .fixedSize()
         }
         .frame(height: rowHeight)
         .padding(.trailing, 6)

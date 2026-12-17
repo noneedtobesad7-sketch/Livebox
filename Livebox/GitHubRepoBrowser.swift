@@ -236,6 +236,7 @@ final class RepoLibraryStore: ObservableObject {
     @Published private(set) var pendingBinds: [String: RepoRecord] = [:]
     @Published private(set) var pendingAssets: [String: String] = [:]
     @Published private(set) var hiddenRepos: Set<String> = []
+    @Published private(set) var hiddenPendingBinds: Set<String> = []
 
     private let fileURL: URL
 
@@ -260,6 +261,19 @@ final class RepoLibraryStore: ObservableObject {
             hiddenRepos.insert(record.fullName)
         } else {
             hiddenRepos.remove(record.fullName)
+        }
+        save()
+    }
+
+    func isPendingBindHidden(_ record: RepoRecord) -> Bool {
+        hiddenPendingBinds.contains(record.fullName)
+    }
+
+    func setPendingBindHidden(_ record: RepoRecord, hidden: Bool) {
+        if hidden {
+            hiddenPendingBinds.insert(record.fullName)
+        } else {
+            hiddenPendingBinds.remove(record.fullName)
         }
         save()
     }
@@ -305,6 +319,7 @@ final class RepoLibraryStore: ObservableObject {
 
     func addPendingBind(_ record: RepoRecord) {
         pendingBinds[record.fullName] = record
+        hiddenPendingBinds.remove(record.fullName)
         save()
     }
 
@@ -335,6 +350,8 @@ final class RepoLibraryStore: ObservableObject {
 
     func removePendingBind(_ record: RepoRecord) {
         pendingBinds.removeValue(forKey: record.fullName)
+        pendingAssets.removeValue(forKey: record.fullName)
+        hiddenPendingBinds.remove(record.fullName)
         save()
     }
 
@@ -352,6 +369,7 @@ final class RepoLibraryStore: ObservableObject {
         GitHubProvenanceStore.shared.setAppName(match.value.name, for: bundleID)
         pendingBinds.removeValue(forKey: match.key)
         pendingAssets.removeValue(forKey: match.key)
+        hiddenPendingBinds.remove(match.key)
         save()
         Logger.shared.log("RepoBind(pending): \(bundleID) -> \(match.value.fullName)")
     }
@@ -359,7 +377,8 @@ final class RepoLibraryStore: ObservableObject {
     func exportJSON() -> String {
         let payload = Payload(followed: followed, mine: mine, userTags: userTags,
                               pendingBinds: pendingBinds, pendingAssets: pendingAssets,
-                              hiddenRepos: Array(hiddenRepos))
+                              hiddenRepos: Array(hiddenRepos),
+                              hiddenPendingBinds: Array(hiddenPendingBinds))
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         guard let data = try? encoder.encode(payload),
@@ -420,6 +439,7 @@ final class RepoLibraryStore: ObservableObject {
         for (key, record) in payload.pendingBinds ?? [:] { pendingBinds[key] = record }
         for (key, url) in payload.pendingAssets ?? [:] { pendingAssets[key] = url }
         for name in payload.hiddenRepos ?? [] { hiddenRepos.insert(name) }
+        for name in payload.hiddenPendingBinds ?? [] { hiddenPendingBinds.insert(name) }
         save()
         return summary
     }
@@ -432,6 +452,7 @@ final class RepoLibraryStore: ObservableObject {
         pendingBinds = [:]
         pendingAssets = [:]
         hiddenRepos = []
+        hiddenPendingBinds = []
         try? FileManager.default.removeItem(at: fileURL)
         save()
     }
@@ -443,6 +464,7 @@ final class RepoLibraryStore: ObservableObject {
         var pendingBinds: [String: RepoRecord]?
         var pendingAssets: [String: String]?
         var hiddenRepos: [String]?
+        var hiddenPendingBinds: [String]?
     }
 
     private func load() {
@@ -454,12 +476,14 @@ final class RepoLibraryStore: ObservableObject {
         pendingBinds = payload.pendingBinds ?? [:]
         pendingAssets = payload.pendingAssets ?? [:]
         hiddenRepos = Set(payload.hiddenRepos ?? [])
+        hiddenPendingBinds = Set(payload.hiddenPendingBinds ?? [])
     }
 
     private func save() {
         let payload = Payload(followed: followed, mine: mine, userTags: userTags,
                               pendingBinds: pendingBinds, pendingAssets: pendingAssets,
-                              hiddenRepos: Array(hiddenRepos))
+                              hiddenRepos: Array(hiddenRepos),
+                              hiddenPendingBinds: Array(hiddenPendingBinds))
         guard let data = try? JSONEncoder().encode(payload) else { return }
         try? data.write(to: fileURL, options: .atomic)
     }
