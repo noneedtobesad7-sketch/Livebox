@@ -118,19 +118,21 @@ struct DebugLogView: View {
         let lines = logger.logs
             .split(separator: "\n", omittingEmptySubsequences: false)
             .reversed()
+            .drop { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         List {
             if lines.isEmpty {
                 Text(L10n.t("暂无日志", "No logs yet"))
                     .font(.system(.caption, design: .monospaced))
+                    .background(ListScrollProbe(handle: scrollHandle))
             } else {
                 ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
                     Text(String(line))
                         .font(.system(.caption, design: .monospaced))
+                        .background(ListScrollProbe(handle: scrollHandle))
                         .id(index)
                 }
             }
         }
-        .background(ListScrollProbe(handle: scrollHandle))
         .onChange(of: tabReset.tick[3]) { _ in
             guard TabResetCenter.shared.isSettingsSubpageTop(subpageToken) else { return }
             if scrollHandle.isScrolled() {

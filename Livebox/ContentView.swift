@@ -543,6 +543,7 @@ struct StoreView: View {
                                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                                     .fill(Color(uiColor: .secondarySystemBackground))
                             )
+                            .background(ListScrollProbe(handle: scrollHandle))
                             // Real gaps: the card is drawn on the row content. With listRowBackground
                             // the fill always covers the whole row, so insets never showed.
                             .padding(.horizontal, 12)
@@ -561,7 +562,6 @@ struct StoreView: View {
                 await viewModel.fetchAllRepos()
                 SourceRefresh.markFetched()
             }
-            .background(ListScrollProbe(handle: scrollHandle))
             .onChange(of: tabReset.tick[0]) { _ in handleStoreTabReset() }
     }
 
@@ -1108,6 +1108,7 @@ struct DirectDownloadView: View {
                 Section {
                     TextField("https://example.com/app.ipa", text: $urlString)
                         .textInputAutocapitalization(.never).keyboardType(.URL).autocorrectionDisabled()
+                        .background(ListScrollProbe(handle: scrollHandle))
                         .id("downloadTop")
                     Button("Download") {
                         let s = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1268,7 +1269,6 @@ struct DirectDownloadView: View {
                     Text(footerSummary)
                 }
             }
-            .background(ListScrollProbe(handle: scrollHandle))
             .onChange(of: tabReset.tick[2]) { _ in handleDownloadTabReset() }
             }
             .navigationBarTitleDisplayMode(.inline)
@@ -1666,7 +1666,6 @@ struct SettingsView: View {
                 cacheSection
         aboutSection
             }
-            .background(ListScrollProbe(handle: scrollHandle))
             .onChange(of: tabReset.tick[3]) { _ in handleSettingsTabReset() }
             .onChange(of: tabReset.settingsSubpageDepth) { oldDepth, newDepth in
                 if oldDepth > 0, newDepth == 0, let section = tabReset.settingsReturnSection {
@@ -1771,6 +1770,7 @@ struct SettingsView: View {
                         Text("简体中文").tag("zh-Hans")
                         Text("English").tag("en")
                     }
+                    .background(ListScrollProbe(handle: scrollHandle))
                     Picker("Theme", selection: $appTheme) {
                         Text("Follow System").tag("system")
                         Text("Light").tag("light")
@@ -2361,6 +2361,7 @@ struct LicensesView: View {
             Section("Livebox") {
                 Text("MIT License · Copyright (c) 2025 Alexey Olendor")
                     .font(.footnote)
+                    .background(ListScrollProbe(handle: scrollHandle))
                     .id("licensesTop")
                 Text(L10n.t("Livebox 基于 LBox（MIT）继续开发。", "Livebox is a continuation of LBox (MIT)."))
                     .font(.caption)
@@ -2385,7 +2386,6 @@ struct LicensesView: View {
                 Link("LiveContainer", destination: URL(string: "https://github.com/LiveContainer/LiveContainer")!)
             }
         }
-        .background(ListScrollProbe(handle: scrollHandle))
         .onChange(of: tabReset.tick[3]) { _ in
             guard TabResetCenter.shared.isSettingsSubpageTop(subpageToken) else { return }
             if scrollHandle.isScrolled() {
@@ -2479,7 +2479,7 @@ struct RepoManagementView: View {
 
     private var boundSources: [BoundItem] {
         provenance.sources
-            .filter { $0.value.state == .confirmed }
+            .filter { $0.value.state == .confirmed || $0.value.state == .ignored }
             .sorted { lhs, rhs in
                 (lhs.value.appName ?? lhs.key)
                     .localizedCaseInsensitiveCompare(rhs.value.appName ?? rhs.key) == .orderedAscending
@@ -2708,6 +2708,7 @@ struct RepoManagementView: View {
                         .padding(.trailing, 8)
                     }
                     .frame(height: listHeight(libraryRecords.count))
+                    .background(ListScrollProbe(handle: scrollHandle))
                 } header: {
                     SourceGroupHeader(
                         title: L10n.t("我的仓库", "My repos"),
@@ -2730,6 +2731,7 @@ struct RepoManagementView: View {
                         .padding(.trailing, 8)
                     }
                     .frame(height: listHeight(fileSourceRepos.count))
+                    .background(ListScrollProbe(handle: scrollHandle))
                 } header: {
                     SourceGroupHeader(
                         title: L10n.t("我的源文件", "My sources"),
@@ -2752,6 +2754,7 @@ struct RepoManagementView: View {
                         .padding(.trailing, 8)
                     }
                     .frame(height: listHeight(boundSources.count))
+                    .background(ListScrollProbe(handle: scrollHandle))
                 } header: {
                     SourceGroupHeader(
                         title: L10n.t("我的绑定", "My bindings"),
@@ -2774,6 +2777,7 @@ struct RepoManagementView: View {
                         .padding(.trailing, 8)
                     }
                     .frame(height: listHeight(allBookmarks.count))
+                    .background(ListScrollProbe(handle: scrollHandle))
                 } header: {
                     SourceGroupHeader(
                         title: L10n.t("我的外链", "My external links"),
@@ -2783,6 +2787,7 @@ struct RepoManagementView: View {
             } else {
                 ForEach(displayedRepos) { repo in
                     repoRow(repo)
+                        .background(ListScrollProbe(handle: scrollHandle))
                 }
                 .onDelete { offsets in
                     if isReadOnly { return }
@@ -2792,7 +2797,6 @@ struct RepoManagementView: View {
                 }
             }
         }
-        .background(ListScrollProbe(handle: scrollHandle))
         .onChange(of: tabReset.tick[3]) { _ in handleManageTabReset() }
         .navigationTitle(L10n.t("管理来源", "Manage sources"))
         .navigationBarTitleDisplayMode(.inline)
@@ -3610,28 +3614,12 @@ struct ListScrollProbe: UIViewRepresentable {
         }
 
         func resolveScrollView() {
-            guard let window, bounds.width > 0, bounds.height > 0 else { return }
-            let point = convert(CGPoint(x: bounds.midX, y: bounds.midY), to: window)
+            // The probe lives inside a row / scroll content, so its nearest UIScrollView ancestor
+            // is exactly the list it belongs to - no guessing across the window.
             var ancestor: UIView? = superview
             while let current = ancestor {
-                var best: UIScrollView?
-                var bestArea: CGFloat = 0
-                func walk(_ view: UIView) {
-                    if let sv = view as? UIScrollView {
-                        let rect = sv.convert(sv.bounds, to: window)
-                        if rect.contains(point) {
-                            let area = rect.width * rect.height
-                            if area > bestArea {
-                                bestArea = area
-                                best = sv
-                            }
-                        }
-                    }
-                    for sub in view.subviews { walk(sub) }
-                }
-                walk(current)
-                if let best {
-                    handle?.scrollView = best
+                if let sv = current as? UIScrollView {
+                    handle?.scrollView = sv
                     return
                 }
                 ancestor = current.superview

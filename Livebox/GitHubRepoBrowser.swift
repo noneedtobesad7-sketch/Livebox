@@ -166,6 +166,42 @@ enum GitHubRepoSearchClient {
         return try JSONDecoder().decode(Payload.self, from: data).items
     }
 
+    /// GitHub has no official trending API; approximate GitHub app's Today / This week / This
+    /// month trending with repositories created in that window, sorted by stars.
+    static func trending(period: TrendingPeriod, language: String?) async throws -> [GitHubRepoSummary] {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        formatter.dateFormat = "yyyy-MM-dd"
+        guard let since = Calendar(identifier: .gregorian).date(byAdding: .day, value: -period.days, to: Date()) else {
+            return []
+        }
+        var parts = ["created:>=\(formatter.string(from: since))"]
+        if let language, !language.isEmpty { parts.append("language:\(language)") }
+        let query = parts.joined(separator: " ")
+
+        var comps = URLComponents(string: "https://api.github.com/search/repositories")!
+        comps.queryItems = [
+            URLQueryItem(name: "q", value: query),
+            URLQueryItem(name: "sort", value: "stars"),
+            URLQueryItem(name: "order", value: "desc"),
+            URLQueryItem(name: "per_page", value: "10")
+        ]
+        var request = URLRequest(url: comps.url!)
+        request.timeoutInterval = 20
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("Livebox", forHTTPHeaderField: "User-Agent")
+        if let token = UserDefaults.standard.string(forKey: "kGitHubToken"), !token.isEmpty {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw RepoSearchError.http(-1) }
+        if http.statusCode == 403 || http.statusCode == 429 { throw RepoSearchError.rateLimited }
+        guard http.statusCode == 200 else { throw RepoSearchError.http(http.statusCode) }
+        struct Payload: Decodable { let items: [GitHubRepoSummary] }
+        return try JSONDecoder().decode(Payload.self, from: data).items
+    }
+
     static func withIPAOnly(_ repos: [GitHubRepoSummary]) async -> [GitHubRepoSummary] {
         let token = UserDefaults.standard.string(forKey: "kGitHubToken")
         return await withTaskGroup(of: (Int, Bool).self) { group in
@@ -771,21 +807,28 @@ struct GitHubRepoView: View {
                     }
                 }
                 HStack(spacing: 6) {
-                    Button(L10n.t("清空", "Clear")) {
+                    Button {
                         model.appName = ""
                         model.repoName = ""
                         model.author = ""
                         model.results = []
                         model.hasMore = false
                         hideKeyboard()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .foregroundColor(.red)
                     }
+                    .accessibilityLabel(L10n.t("清空", "Clear"))
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .frame(maxWidth: .infinity)
-                    Button(L10n.t("搜索", "Search")) {
+                    Button {
                         hideKeyboard()
                         Task { await model.startSearch() }
+                    } label: {
+                        Image(systemName: "magnifyingglass")
                     }
+                    .accessibilityLabel(L10n.t("搜索", "Search"))
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .frame(maxWidth: .infinity)
@@ -894,18 +937,16 @@ struct GitHubRepoView: View {
         Group {
             if model.showsEmptyHint {
                 VStack(spacing: 10) {
+                    TrendingView { repo in detail = repo }
                     Spacer()
-                    Image(systemName: "magnifyingglass")
-                        .font(.largeTitle)
-                        .foregroundColor(.secondary)
                     Text(L10n.t("输入名称搜索，或选择一个标签", "Type a name or pick a tag to search"))
                         .font(.footnote)
                         .foregroundColor(.secondary)
+                        .contentShape(Rectangle())
+                        .onTapGesture { hideKeyboard() }
                     Spacer()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .contentShape(Rectangle())
-                .onTapGesture { hideKeyboard() }
             } else if let errorText = model.errorText {
                 VStack(spacing: 12) {
                     Spacer()
@@ -926,6 +967,7 @@ struct GitHubRepoView: View {
                             detail = repo
                         } label: {
                             repoRow(repo.record)
+                                .background(ListScrollProbe(handle: scrollHandle))
                         }
                         .buttonStyle(.plain)
                         .padding(.horizontal, 14)
@@ -960,7 +1002,6 @@ struct GitHubRepoView: View {
                 .listStyle(.plain)
                 .scrollDismissesKeyboard(.immediately)
                 .refreshable { await model.search(reset: true) }
-                .background(ListScrollProbe(handle: scrollHandle))
             }
         }
     }
@@ -969,17 +1010,18 @@ struct GitHubRepoView: View {
         let records = filteredLibrary
         return Group {
             if records.isEmpty {
-                VStack {
+                VStack(spacing: 10) {
+                    TrendingView { repo in detail = repo }
                     Spacer()
                     Text(allLibraryRecords.isEmpty
                          ? L10n.t("我的仓库还是空的", "Your repo list is empty")
                          : L10n.t("没有符合标签的仓库", "No repos match this tag"))
                         .font(.footnote).foregroundColor(.secondary)
+                        .contentShape(Rectangle())
+                        .onTapGesture { hideKeyboard() }
                     Spacer()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .contentShape(Rectangle())
-                .onTapGesture { hideKeyboard() }
             } else {
                 List {
                     ForEach(records) { record in
@@ -989,6 +1031,7 @@ struct GitHubRepoView: View {
                             }
                         } label: {
                             repoRow(record)
+                                .background(ListScrollProbe(handle: scrollHandle))
                         }
                         .buttonStyle(.plain)
                         .id(record.fullName)
@@ -1046,7 +1089,6 @@ struct GitHubRepoView: View {
                 }
                 .listStyle(.plain)
                 .scrollDismissesKeyboard(.immediately)
-                .background(ListScrollProbe(handle: scrollHandle))
             }
         }
     }
@@ -1666,5 +1708,248 @@ struct RepoTagSheet: View {
                 }
             }
         }
+    }
+}
+
+// MARK: - Trending recommendations
+
+enum TrendingPeriod: String, CaseIterable, Identifiable {
+    case today, week, month
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .today: return L10n.t("今天", "Today")
+        case .week: return L10n.t("本周", "This week")
+        case .month: return L10n.t("本月", "This month")
+        }
+    }
+
+    var days: Int {
+        switch self {
+        case .today: return 1
+        case .week: return 7
+        case .month: return 30
+        }
+    }
+}
+
+/// Same-day cache for trending results, so switching tabs or reopening the page does not spend
+/// GitHub search calls.
+@MainActor
+final class TrendingStore {
+    static let shared = TrendingStore()
+    private struct Entry: Codable {
+        let repos: [GitHubRepoSummary]
+        let fetchedAt: Date
+    }
+    private let key = "kTrendingCacheV1"
+    private var cache: [String: Entry] = [:]
+
+    private init() {
+        if let data = UserDefaults.standard.data(forKey: key),
+           let map = try? JSONDecoder().decode([String: Entry].self, from: data) {
+            cache = map
+        }
+    }
+
+    func cached(period: TrendingPeriod, language: String?) -> [GitHubRepoSummary]? {
+        guard let entry = cache[cacheKey(period, language)],
+              Calendar.current.isDate(entry.fetchedAt, inSameDayAs: Date()) else { return nil }
+        return entry.repos
+    }
+
+    func fetch(period: TrendingPeriod, language: String?) async throws -> [GitHubRepoSummary] {
+        let key = cacheKey(period, language)
+        if let entry = cache[key], Calendar.current.isDate(entry.fetchedAt, inSameDayAs: Date()) {
+            return entry.repos
+        }
+        let repos = try await GitHubRepoSearchClient.trending(period: period, language: language)
+        cache[key] = Entry(repos: repos, fetchedAt: Date())
+        if let data = try? JSONEncoder().encode(cache) {
+            UserDefaults.standard.set(data, forKey: self.key)
+        }
+        return repos
+    }
+
+    private func cacheKey(_ period: TrendingPeriod, _ language: String?) -> String {
+        "\(period.rawValue)|\(language ?? "all")"
+    }
+}
+
+struct TrendingView: View {
+    let onOpen: (GitHubRepoSummary) -> Void
+    @State private var period: TrendingPeriod = .today
+    @State private var language: String? = nil
+    @State private var repos: [GitHubRepoSummary] = []
+    @State private var loading = false
+    @State private var errorText: String? = nil
+    @State private var loadTask: Task<Void, Never>? = nil
+
+    private static let languages = ["Swift", "Objective-C", "Kotlin", "Java", "JavaScript",
+                                    "TypeScript", "Python", "Go", "Rust", "C", "C++", "C#"]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text(L10n.t("热门推荐", "Trending"))
+                    .font(.headline)
+                Spacer()
+                Menu {
+                    Button {
+                        language = nil
+                        reload()
+                    } label: {
+                        Text(L10n.t("全部语言", "All languages"))
+                    }
+                    ForEach(Self.languages, id: \.self) { lang in
+                        Button {
+                            language = lang
+                            reload()
+                        } label: {
+                            Text(lang)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(language ?? L10n.t("全部语言", "All languages"))
+                            .font(.subheadline)
+                        Image(systemName: "chevron.down")
+                            .font(.caption2)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(Color(uiColor: .tertiarySystemFill)))
+                }
+            }
+            .padding(.horizontal)
+
+            Picker("", selection: $period) {
+                ForEach(TrendingPeriod.allCases) { option in
+                    Text(option.title).tag(option)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .padding(.horizontal)
+            .onChange(of: period) { _ in reload() }
+
+            if loading && repos.isEmpty {
+                HStack {
+                    Spacer()
+                    ProgressView()
+                    Spacer()
+                }
+                .padding(.vertical, 28)
+            } else if let errorText {
+                VStack(spacing: 8) {
+                    Text(errorText)
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal)
+                    Button(L10n.t("重试", "Retry")) { reload() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 16)
+            } else if repos.isEmpty {
+                Text(L10n.t("没有找到热门仓库", "No trending repos found"))
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 16)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 12) {
+                        ForEach(repos) { repo in
+                            Button {
+                                onOpen(repo)
+                            } label: {
+                                TrendingCard(repo: repo)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal)
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+        .padding(.top, 4)
+        .onAppear { reload() }
+        .onDisappear { loadTask?.cancel() }
+    }
+
+    @MainActor
+    private func reload() {
+        loadTask?.cancel()
+        if let cached = TrendingStore.shared.cached(period: period, language: language) {
+            repos = cached
+            errorText = nil
+            loading = false
+            return
+        }
+        loading = true
+        errorText = nil
+        loadTask = Task {
+            do {
+                let list = try await TrendingStore.shared.fetch(period: period, language: language)
+                guard !Task.isCancelled else { return }
+                repos = list
+            } catch {
+                guard !Task.isCancelled else { return }
+                errorText = error.localizedDescription
+            }
+            loading = false
+        }
+    }
+}
+
+struct TrendingCard: View {
+    let repo: GitHubRepoSummary
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                CachedImage(urlString: repo.owner.avatarURL ?? "https://github.com/\(repo.owner.login).png?size=200") {
+                    Image(systemName: "shippingbox").foregroundColor(.secondary)
+                }
+                .frame(width: 40, height: 40)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(repo.name).font(.headline).lineLimit(1)
+                    Text(repo.owner.login).font(.caption).foregroundColor(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            if let description = repo.description, !description.isEmpty {
+                Text(description)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .lineLimit(3)
+                    .multilineTextAlignment(.leading)
+            }
+            Spacer(minLength: 0)
+            HStack(spacing: 8) {
+                Label("\(repo.stars)", systemImage: "star")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                if let topic = repo.topics?.first {
+                    Text("#\(topic)")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(12)
+        .frame(width: 250, height: 150, alignment: .topLeading)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color(uiColor: .secondarySystemBackground))
+        )
     }
 }

@@ -204,7 +204,10 @@ struct InstalledAppsView: View {
     }
 
     private var unboundApps: [LocalApp] {
-        downloadManager.installedApps.filter { github.confirmedSlug(for: $0.bundleID) == nil }
+        downloadManager.installedApps.filter { app in
+            github.confirmedSlug(for: app.bundleID) == nil
+                && provenance.sources[app.bundleID]?.state != .ignored
+        }
     }
 
     private var shownApps: [LocalApp] {
@@ -623,12 +626,12 @@ struct InstalledAppsView: View {
                     ForEach(shownApps) { app in
                         InstalledAppItem(app: app, selectedTab: $selectedTab, viewModel: viewModel)
                             .id(app.bundleID)
+                            .background(ListScrollProbe(handle: scrollHandle))
                     }
                 }
                 .padding()
             }
             .refreshable { await pullRefresh() }
-            .background(ListScrollProbe(handle: scrollHandle))
         } else {
             List {
                 ForEach(shownApps) { app in
@@ -664,6 +667,7 @@ struct InstalledAppsView: View {
                         onManualBind: { manualTarget = $0 }
                     )
                     .listRowBackground(Color.clear)
+                    .background(ListScrollProbe(handle: scrollHandle))
                     .swipeActions(edge: .leading, allowsFullSwipe: false) {
                         if github.confirmedSlug(for: app.bundleID) != nil {
                             Button {
@@ -679,7 +683,6 @@ struct InstalledAppsView: View {
             }
             .listStyle(.plain)
             .refreshable { await pullRefresh() }
-            .background(ListScrollProbe(handle: scrollHandle))
         }
     }
 
