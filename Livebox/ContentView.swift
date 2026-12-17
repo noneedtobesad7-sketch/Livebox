@@ -687,14 +687,20 @@ struct InstalledAppItem: View {
                 }
                 Section(L10n.t("搜索", "Search")) {
                     Button {
-                        closeActions { viewModel.searchText = app.name; selectedTab = 0 }
+                        closeActions {
+                            TabResetCenter.shared.requestRepoSearch(appName: app.name)
+                            selectedTab = 4
+                        }
                     } label: {
-                        Label(L10n.t("按名称搜索", "Search by name"), systemImage: "magnifyingglass")
+                        Label(L10n.t("在仓库中按名称搜索", "Search Repos by name"), systemImage: "magnifyingglass")
                     }
                     Button {
-                        closeActions { viewModel.searchText = app.bundleID; selectedTab = 0 }
+                        closeActions {
+                            TabResetCenter.shared.requestRepoSearch(appName: app.bundleID)
+                            selectedTab = 4
+                        }
                     } label: {
-                        Label(L10n.t("按 Bundle ID 搜索", "Search by Bundle ID"), systemImage: "barcode.viewfinder")
+                        Label(L10n.t("在仓库中按 Bundle ID 搜索", "Search Repos by Bundle ID"), systemImage: "barcode.viewfinder")
                     }
                 }
                 Section(L10n.t("更新源", "Update source")) {
@@ -2845,10 +2851,7 @@ struct AddRepoSheet: View {
     }
 
     @State private var target: Target = .library
-    @State private var mode = 0
     @State private var textInput = ""
-    @State private var folderName = ""
-    @State private var folderLink = ""
     @State private var linkTitle = ""
     @State private var linkURL = ""
 
@@ -2861,9 +2864,7 @@ struct AddRepoSheet: View {
         case .library:
             return trimmedInput.isEmpty
         case .sources:
-            if mode == 0 { return trimmedInput.isEmpty }
-            return folderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                && folderLink.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            return trimmedInput.isEmpty
         case .bindings:
             return trimmedInput.isEmpty
         case .links:
@@ -2875,24 +2876,37 @@ struct AddRepoSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    HStack(spacing: 6) {
-                        ForEach(Target.allCases) { option in
-                            Button {
-                                target = option
-                            } label: {
-                                MarqueeText(text: option.title, selected: target == option)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 8)
-                                    .frame(maxWidth: .infinity)
-                                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .fill(target == option
-                                              ? Color.accentColor.opacity(0.18)
-                                              : Color(uiColor: .secondarySystemBackground)))
+                    GeometryReader { geo in
+                        let widths = tabWidths(total: geo.size.width)
+                        HStack(spacing: 2) {
+                            ForEach(Target.allCases) { option in
+                                Button {
+                                    withAnimation(.easeInOut(duration: 0.2)) { target = option }
+                                } label: {
+                                    Text(option.title)
+                                        .font(.subheadline.weight(target == option ? .semibold : .regular))
+                                        .foregroundColor(target == option ? .primary : .secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                        .frame(width: widths[option] ?? 0, height: 32)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                .fill(target == option
+                                                      ? Color(uiColor: .secondarySystemBackground)
+                                                      : Color.clear)
+                                        )
+                                }
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
                         }
+                        .padding(2)
+                        .background(
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .fill(Color(uiColor: .tertiarySystemFill))
+                        )
                     }
-                    .listRowInsets(EdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8))
+                    .frame(height: 36)
+                    .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
                 }
 
                 switch target {
@@ -2910,24 +2924,17 @@ struct AddRepoSheet: View {
                             .foregroundColor(.secondary)
                     }
                 case .sources:
-                    Picker("Add", selection: $mode) {
-                        Text("Sources").tag(0)
-                        Text("Folder").tag(1)
+                    Section(header: Text(L10n.t("源文件 URL（每行一个）", "Source URLs (one per line)"))) {
+                        TextEditor(text: $textInput).frame(height: 150).autocorrectionDisabled().textInputAutocapitalization(.never)
+                        Button(L10n.t("从剪贴板粘贴", "Paste from Clipboard")) {
+                            if let s = UIPasteboard.general.string { textInput = s }
+                        }
                     }
-                    .pickerStyle(.segmented)
-                    if mode == 0 {
-                        Section(header: Text("URLs (One per line)")) {
-                            TextEditor(text: $textInput).frame(height: 150).autocorrectionDisabled().textInputAutocapitalization(.never)
-                            Button("Paste from Clipboard") {
-                                if let s = UIPasteboard.general.string { textInput = s }
-                            }
-                        }
-                    } else {
-                        Section(header: Text("New Folder")) {
-                            TextField("Name", text: $folderName)
-                            TextField("Link URL (Optional)", text: $folderLink).autocorrectionDisabled().textInputAutocapitalization(.never).keyboardType(.URL)
-                        }
-                        Section(footer: Text("If a link is provided, this folder will automatically populate with repositories from that URL (one per line).")) { EmptyView() }
+                    Section {
+                        Text(L10n.t("每行一个 AltStore 兼容源 JSON 的网址，添加到「我的源文件」。",
+                                    "One AltStore-compatible source URL per line; adds to My sources."))
+                            .font(.caption)
+                            .foregroundColor(.secondary)
                     }
                 case .bindings:
                     Section(header: Text(L10n.t("绑定 JSON", "Bindings JSON"))) {
@@ -2975,6 +2982,26 @@ struct AddRepoSheet: View {
         }
     }
 
+    private func tabWidths(total: CGFloat) -> [Target: CGFloat] {
+        let count = CGFloat(Target.allCases.count)
+        let spacing: CGFloat = 2
+        let available = max(0, total - spacing * (count - 1))
+        let font = UIFont.systemFont(ofSize: 15, weight: .semibold)
+        var natural: [Target: CGFloat] = [:]
+        for option in Target.allCases {
+            let measured = (option.title as NSString).size(withAttributes: [.font: font]).width
+            natural[option] = measured + 20
+        }
+        let selectedNatural = min(natural[target] ?? 60, available * 0.58)
+        let remaining = max(0, available - selectedNatural)
+        let each = remaining / max(1, count - 1)
+        var widths: [Target: CGFloat] = [target: selectedNatural]
+        for option in Target.allCases where option != target {
+            widths[option] = each
+        }
+        return widths
+    }
+
     private func save() {
         switch target {
         case .library:
@@ -2990,29 +3017,12 @@ struct AddRepoSheet: View {
                                                             topics: nil))
             }
         case .sources:
-            if mode == 0 {
-                let lines = textInput.components(separatedBy: .newlines)
-                for line in lines {
-                    let t = line.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !t.isEmpty {
-                        let fixed = (!t.lowercased().hasPrefix("http") ? "https://" + t : t)
-                        if let u = URL(string: fixed) { viewModel.addRepo(url: u, parentID: parentID) }
-                    }
-                }
-            } else {
-                let link = folderLink.trimmingCharacters(in: .whitespacesAndNewlines)
-                var finalName = folderName.trimmingCharacters(in: .whitespacesAndNewlines)
-                if finalName.isEmpty && !link.isEmpty {
-                    finalName = link
-                    if finalName.lowercased().hasPrefix("https://") {
-                        finalName = String(finalName.dropFirst(8))
-                    } else if finalName.lowercased().hasPrefix("http://") {
-                        finalName = String(finalName.dropFirst(7))
-                    }
-                }
-                if !finalName.isEmpty {
-                    let url = link.isEmpty ? nil : URL(string: (!link.lowercased().hasPrefix("http") ? "https://" + link : link))
-                    viewModel.addFolder(name: finalName, parentID: parentID, repoListURL: url)
+            let lines = textInput.components(separatedBy: .newlines)
+            for line in lines {
+                let item = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !item.isEmpty {
+                    let fixed = (!item.lowercased().hasPrefix("http") ? "https://" + item : item)
+                    if let u = URL(string: fixed) { viewModel.addRepo(url: u, parentID: parentID) }
                 }
             }
         case .bindings:
@@ -3049,19 +3059,20 @@ enum RestoreKind: String, Identifiable {
 
     var placeholder: String {
         switch self {
-        case .repos: return L10n.t("粘贴我的仓库的 JSON", "Paste the My Repos JSON")
+        case .repos: return L10n.t("粘贴我的仓库 JSON，或每行一个仓库链接 / owner/repo",
+                                   "Paste My Repos JSON, or one repo link / owner/repo per line")
         case .sources: return L10n.t("粘贴源 JSON，或一行一个 URL", "Paste source JSON, or one URL per line")
         case .bindings: return L10n.t("粘贴绑定的 JSON", "Paste the bindings JSON")
-        case .links: return L10n.t("粘贴外链收藏的 JSON（也兼容旧的「我的外链」JSON）",
-                                   "Paste saved-links JSON (legacy external-link JSON is also accepted)")
+        case .links: return L10n.t("粘贴外链收藏 JSON（兼容旧的「我的外链」JSON），或每行一个 URL",
+                                   "Paste saved-links JSON (legacy external-link JSON is accepted), or one URL per line")
         }
     }
 
     var footnote: String {
         switch self {
         case .repos:
-            return L10n.t("按仓库全名合并：已存在的覆盖，其余添加；不会删除现有仓库与标签。",
-                          "Merged by repo full name: existing entries are overwritten, others added; existing repos and tags are kept.")
+            return L10n.t("支持 JSON 与逐行仓库链接；按仓库全名合并，不删除现有仓库与标签。",
+                          "Accepts JSON or one repo link per line; merged by full name, existing repos and tags are kept.")
         case .sources:
             return L10n.t("按 URL 去重合并，不删除现有源；本地 feed 源与无效条目会被跳过。",
                           "Merge by URL, never delete existing sources; local feed files and invalid entries are skipped.")
@@ -3069,8 +3080,8 @@ enum RestoreKind: String, Identifiable {
             return L10n.t("按 bundle ID 覆盖，保留状态与置信度。",
                           "Overwrite by bundle ID, keeping state and confidence.")
         case .links:
-            return L10n.t("按 URL 合并收藏：已存在的更新名称，其余跳过；兼容旧的「我的外链」JSON。",
-                          "Merged into saved links by URL: existing entries get the new name, others are skipped; legacy external-link JSON is accepted.")
+            return L10n.t("支持 JSON 与逐行 URL；按 URL 合并收藏，兼容旧的「我的外链」JSON。",
+                          "Accepts JSON or one URL per line; merged into saved links by URL, legacy external-link JSON is accepted.")
         }
     }
 }
@@ -3467,6 +3478,8 @@ final class TabResetCenter: ObservableObject {
     @Published var settingsReturnSection: String? = nil
     /// Token of the topmost pushed Settings subpage; only that view handles the tab tick.
     private(set) var settingsTopToken: UUID? = nil
+    /// Filled by My Apps long-press "search" actions; consumed by the Repos tab.
+    @Published var repoSearchRequest: RepoSearchRequest? = nil
     private var lastRequest: [Int: Date] = [:]
 
     private init() {}
@@ -3490,6 +3503,15 @@ final class TabResetCenter: ObservableObject {
     }
 
     func isSettingsSubpageTop(_ token: UUID) -> Bool { settingsTopToken == token }
+
+    func requestRepoSearch(appName: String) {
+        repoSearchRequest = RepoSearchRequest(appName: appName)
+    }
+}
+
+struct RepoSearchRequest: Equatable {
+    let id = UUID()
+    let appName: String
 }
 
 /// Marks a list as scrolled when its content is actually away from the top, so a tab re-tap only
@@ -3532,40 +3554,6 @@ struct VerticalScrollTracker: ViewModifier {
 extension View {
     func trackVerticalScroll(_ scrolled: Binding<Bool>) -> some View {
         modifier(VerticalScrollTracker(scrolled: scrolled))
-    }
-}
-
-// MARK: - Marquee text
-
-/// Single-line ticker text: gently sways when it fits, scrolls when it overflows. Used for the
-/// four tabs in the Add sheet so every localized title moves, not only the long English ones.
-struct MarqueeText: View {
-    let text: String
-    var selected: Bool = false
-
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { context in
-            GeometryReader { geo in
-                let font = UIFont.systemFont(ofSize: 15, weight: selected ? .semibold : .regular)
-                let measured = (text as NSString).size(withAttributes: [.font: font]).width
-                let overflow = max(0, measured + 16 - geo.size.width)
-                let travel = overflow > 0 ? overflow : 12
-                let period = max(1.6, Double(travel) / 22.0) * 2
-                let phase = (context.date.timeIntervalSinceReferenceDate
-                    .truncatingRemainder(dividingBy: period)) / period
-                let triangle = phase < 0.5 ? phase * 2 : (1 - phase) * 2
-                Text(text)
-                    .font(.subheadline.weight(selected ? .semibold : .regular))
-                    .foregroundColor(selected ? Color.accentColor : Color.primary)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.leading, 16)
-                    .offset(x: -CGFloat(triangle) * travel)
-                    .frame(width: geo.size.width, alignment: .leading)
-                    .clipped()
-            }
-            .frame(height: 20)
-        }
     }
 }
 
@@ -3624,25 +3612,30 @@ struct ListScrollProbe: UIViewRepresentable {
         func resolveScrollView() {
             guard let window, bounds.width > 0, bounds.height > 0 else { return }
             let point = convert(CGPoint(x: bounds.midX, y: bounds.midY), to: window)
-            var best: UIScrollView?
-            var bestArea: CGFloat = 0
-            func walk(_ view: UIView) {
-                if let sv = view as? UIScrollView {
-                    let rect = sv.convert(sv.bounds, to: window)
-                    if rect.contains(point) {
-                        let area = rect.width * rect.height
-                        // The list/scroll container is the largest scroll view under the point;
-                        // avoids picking small nested scroll views inside rows.
-                        if area > bestArea {
-                            bestArea = area
-                            best = sv
+            var ancestor: UIView? = superview
+            while let current = ancestor {
+                var best: UIScrollView?
+                var bestArea: CGFloat = 0
+                func walk(_ view: UIView) {
+                    if let sv = view as? UIScrollView {
+                        let rect = sv.convert(sv.bounds, to: window)
+                        if rect.contains(point) {
+                            let area = rect.width * rect.height
+                            if area > bestArea {
+                                bestArea = area
+                                best = sv
+                            }
                         }
                     }
+                    for sub in view.subviews { walk(sub) }
                 }
-                for sub in view.subviews { walk(sub) }
+                walk(current)
+                if let best {
+                    handle?.scrollView = best
+                    return
+                }
+                ancestor = current.superview
             }
-            walk(window)
-            if let best { handle?.scrollView = best }
         }
     }
 }

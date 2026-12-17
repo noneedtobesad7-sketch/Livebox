@@ -334,10 +334,37 @@ final class RepoLibraryStore: ObservableObject {
     /// Merge by fullName: existing repos are overwritten, new ones added, nothing deleted.
     func importJSON(_ text: String) -> RestoreSummary {
         var summary = RestoreSummary()
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            summary.skipped = 1
+            return summary
+        }
         guard let data = text.data(using: .utf8),
               let payload = try? JSONDecoder().decode(Payload.self, from: data) else {
-            summary.skipped = 1
-            summary.note = L10n.t("无法解析 JSON", "Could not parse the JSON")
+            // Plain repo links / owner/repo lines (same format the Add sheet accepts).
+            for raw in trimmed.components(separatedBy: .newlines) {
+                let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !line.isEmpty, !line.hasPrefix("#") else { continue }
+                guard let ref = GitHubLink.parseLoose(line) else {
+                    summary.skipped += 1
+                    continue
+                }
+                let record = RepoRecord(fullName: "\(ref.owner)/\(ref.repo)", name: ref.repo,
+                                        owner: ref.owner, avatarURL: nil, description: nil,
+                                        stars: 0, topics: nil)
+                if mine.contains(where: { $0.fullName == record.fullName })
+                    || followed.contains(where: { $0.fullName == record.fullName }) {
+                    summary.replaced += 1
+                } else {
+                    mine.append(record)
+                    summary.added += 1
+                }
+            }
+            if summary.added == 0, summary.replaced == 0, summary.skipped == 0 {
+                summary.skipped = 1
+                summary.note = L10n.t("无法解析 JSON 或仓库链接", "Could not parse JSON or repo links")
+            }
+            save()
             return summary
         }
         func merge(_ incoming: [RepoRecord], into list: inout [RepoRecord]) {
@@ -596,6 +623,8 @@ struct GitHubRepoView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal)
                     .padding(.top, 4)
+                    .contentShape(Rectangle())
+                    .onTapGesture { hideKeyboard() }
 
                 searchCard
                 listButtons
@@ -611,7 +640,8 @@ struct GitHubRepoView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .onChange(of: tabReset.tick[4]) { _ in handleRepoReset() }
             }
-            .simultaneousGesture(TapGesture().onEnded { hideKeyboard() })
+            .onChange(of: tabReset.repoSearchRequest) { request in handleRepoSearchRequest(request) }
+            .onAppear { handleRepoSearchRequest(tabReset.repoSearchRequest) }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.visible, for: .navigationBar)
             .toolbar {
@@ -873,6 +903,9 @@ struct GitHubRepoView: View {
                         .foregroundColor(.secondary)
                     Spacer()
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .onTapGesture { hideKeyboard() }
             } else if let errorText = model.errorText {
                 VStack(spacing: 12) {
                     Spacer()
@@ -944,6 +977,9 @@ struct GitHubRepoView: View {
                         .font(.footnote).foregroundColor(.secondary)
                     Spacer()
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .onTapGesture { hideKeyboard() }
             } else {
                 List {
                     ForEach(records) { record in
@@ -1013,6 +1049,19 @@ struct GitHubRepoView: View {
                 .background(ListScrollProbe(handle: scrollHandle))
             }
         }
+    }
+
+    private func handleRepoSearchRequest(_ request: RepoSearchRequest?) {
+        guard let request, !request.appName.isEmpty else { return }
+        TabResetCenter.shared.repoSearchRequest = nil
+        selectedTag = nil
+        model.appName = request.appName
+        model.repoName = ""
+        model.author = ""
+        model.tag = nil
+        model.listMode = .search
+        hideKeyboard()
+        Task { await model.search(reset: true) }
     }
 
     private func handleRepoReset() {

@@ -71,9 +71,22 @@ final class URLBookmarkStore: ObservableObject {
                             urlString: $0.url)
             }
         } else {
-            summary.skipped = 1
-            summary.note = L10n.t("无法解析 JSON", "Could not parse the JSON")
-            return summary
+            // Plain URL lines, one per line.
+            for raw in text.components(separatedBy: .newlines) {
+                let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !line.isEmpty, !line.hasPrefix("#") else { continue }
+                let fixed = line.lowercased().hasPrefix("http") ? line : "https://" + line
+                if let url = URL(string: fixed), url.host != nil {
+                    incoming.append(URLBookmark(title: line, urlString: url.absoluteString))
+                } else {
+                    summary.skipped += 1
+                }
+            }
+            if incoming.isEmpty {
+                summary.skipped = max(1, summary.skipped)
+                summary.note = L10n.t("无法解析 JSON 或 URL 列表", "Could not parse JSON or URL list")
+                return summary
+            }
         }
         for item in incoming {
             let url = item.urlString.trimmingCharacters(in: .whitespacesAndNewlines)
