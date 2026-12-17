@@ -669,7 +669,7 @@ struct InstalledAppsView: View {
                     .listRowBackground(Color.clear)
                     .background(ListScrollProbe(handle: scrollHandle))
                     .swipeActions(edge: .leading, allowsFullSwipe: false) {
-                        if github.confirmedSlug(for: app.bundleID) != nil {
+                        if github.confirmedSlug(for: app.bundleID) != nil || app.bundleID.hasPrefix("pending:") {
                             Button {
                                 unbind(app)
                             } label: {
@@ -858,6 +858,14 @@ struct InstalledAppsView: View {
     }
 
     private func unbind(_ app: LocalApp) {
+        if app.bundleID.hasPrefix("pending:") {
+            let fullName = String(app.bundleID.dropFirst(8))
+            if let record = RepoLibraryStore.shared.pendingBinds[fullName] {
+                RepoLibraryStore.shared.removePendingBind(record)
+                Logger.shared.log("Pending bind removed: \(fullName)")
+            }
+            return
+        }
         GitHubProvenanceStore.shared.removeBinding(for: app.bundleID)
     }
 

@@ -1732,6 +1732,119 @@ enum TrendingPeriod: String, CaseIterable, Identifiable {
         case .month: return 30
         }
     }
+
+    var sinceParam: String {
+        switch self {
+        case .today: return "daily"
+        case .week: return "weekly"
+        case .month: return "monthly"
+        }
+    }
+}
+
+/// Spoken-language filter, matching GitHub's own Trending page ("Chinese", "English", ...).
+struct TrendingSpokenLanguage: Identifiable, Hashable {
+    let code: String
+    let name: String
+    var id: String { code }
+
+    static var all: [TrendingSpokenLanguage] {
+        [
+            .init(code: "zh", name: L10n.t("中文", "Chinese")),
+            .init(code: "en", name: L10n.t("英语", "English")),
+            .init(code: "ja", name: L10n.t("日语", "Japanese")),
+            .init(code: "ko", name: L10n.t("韩语", "Korean")),
+            .init(code: "es", name: L10n.t("西班牙语", "Spanish")),
+            .init(code: "fr", name: L10n.t("法语", "French")),
+            .init(code: "de", name: L10n.t("德语", "German")),
+            .init(code: "ru", name: L10n.t("俄语", "Russian")),
+            .init(code: "pt", name: L10n.t("葡萄牙语", "Portuguese")),
+            .init(code: "it", name: L10n.t("意大利语", "Italian"))
+        ]
+    }
+}
+
+/// Fetches GitHub's own Trending page (HTML) so today/week/month, programming language and
+/// spoken language match what the GitHub app/website shows. Falls back to the search API if the
+/// page layout cannot be parsed.
+enum GitHubTrendingClient {
+    static func fetch(period: TrendingPeriod, language: String?,
+                      spokenLanguage: TrendingSpokenLanguage?) async throws -> [GitHubRepoSummary] {
+        do {
+            var comps = URLComponents(string: "https://github.com/trending")!
+            var items = [URLQueryItem(name: "since", value: period.sinceParam)]
+            if let language, !language.isEmpty {
+                items.append(URLQueryItem(name: "language", value: language.lowercased()))
+            }
+            if let spokenLanguage {
+                items.append(URLQueryItem(name: "spoken_language_code", value: spokenLanguage.code))
+            }
+            comps.queryItems = items
+            var request = URLRequest(url: comps.url!)
+            request.timeoutInterval = 25
+            request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+                             forHTTPHeaderField: "User-Agent")
+            request.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse else { throw RepoSearchError.http(-1) }
+            guard http.statusCode == 200 else { throw RepoSearchError.http(http.statusCode) }
+            let html = String(data: data, encoding: .utf8) ?? ""
+            let repos = parse(html)
+            Logger.shared.log("Trending: \(period.rawValue) \(language ?? "all") \(spokenLanguage?.code ?? "any") -> \(repos.count)")
+            if !repos.isEmpty { return repos }
+        } catch {
+            Logger.shared.warn("Trending page failed: \(error.localizedDescription)")
+        }
+        return try await GitHubRepoSearchClient.trending(period: period, language: language)
+    }
+
+    private static func parse(_ html: String) -> [GitHubRepoSummary] {
+        guard let regex = try? NSRegularExpression(pattern: "<article class=\"Box-row\">([\\s\\S]*?)</article>") else { return [] }
+        let ns = html as NSString
+        let matches = regex.matches(in: html, range: NSRange(location: 0, length: ns.length))
+        var out: [GitHubRepoSummary] = []
+        for match in matches where match.numberOfRanges > 1 {
+            let article = ns.substring(with: match.range(at: 1))
+            guard let fullName = firstGroup("<h2[^>]*>[\\s\\S]*?<a[^>]*href=\"/([^\"/]+/[^\"/]+)\"", in: article) else { continue }
+            let parts = fullName.split(separator: "/", maxSplits: 1).map(String.init)
+            guard parts.count == 2 else { continue }
+            let owner = parts[0]
+            let name = parts[1]
+            let description = firstGroup("<p[^>]*class=\"col-9[^\"]*\"[^>]*>([\\s\\S]*?)</p>", in: article).map(cleanText)
+            var stars = 0
+            if let starText = firstGroup("stargazers\"[\\s\\S]*?</svg>\\s*([0-9,]+)</a>", in: article) {
+                stars = Int(starText.replacingOccurrences(of: ",", with: "")) ?? 0
+            }
+            out.append(GitHubRepoSummary(
+                id: abs(fullName.hashValue),
+                name: name,
+                fullName: fullName,
+                owner: .init(login: owner, avatarURL: "https://github.com/\(owner).png?size=200"),
+                description: description,
+                stars: stars,
+                updatedAt: nil,
+                topics: nil))
+        }
+        return out
+    }
+
+    private static func firstGroup(_ pattern: String, in text: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators, .caseInsensitive]) else { return nil }
+        let range = NSRange(text.startIndex..., in: text)
+        guard let match = regex.firstMatch(in: text, range: range), match.numberOfRanges > 1,
+              let r = Range(match.range(at: 1), in: text) else { return nil }
+        return String(text[r])
+    }
+
+    private static func cleanText(_ raw: String) -> String {
+        var s = raw.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+        for (from, to) in [("&amp;", "&"), ("&quot;", "\""), ("&#39;", "'"), ("&#x27;", "'"),
+                           ("&lt;", "<"), ("&gt;", ">"), ("&nbsp;", " ")] {
+            s = s.replacingOccurrences(of: from, with: to)
+        }
+        s = s.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 }
 
 /// Same-day cache for trending results, so switching tabs or reopening the page does not spend
@@ -1753,18 +1866,21 @@ final class TrendingStore {
         }
     }
 
-    func cached(period: TrendingPeriod, language: String?) -> [GitHubRepoSummary]? {
-        guard let entry = cache[cacheKey(period, language)],
+    func cached(period: TrendingPeriod, language: String?,
+                spokenLanguage: TrendingSpokenLanguage?) -> [GitHubRepoSummary]? {
+        guard let entry = cache[cacheKey(period, language, spokenLanguage)],
               Calendar.current.isDate(entry.fetchedAt, inSameDayAs: Date()) else { return nil }
         return entry.repos
     }
 
-    func fetch(period: TrendingPeriod, language: String?) async throws -> [GitHubRepoSummary] {
-        let key = cacheKey(period, language)
+    func fetch(period: TrendingPeriod, language: String?,
+               spokenLanguage: TrendingSpokenLanguage?) async throws -> [GitHubRepoSummary] {
+        let key = cacheKey(period, language, spokenLanguage)
         if let entry = cache[key], Calendar.current.isDate(entry.fetchedAt, inSameDayAs: Date()) {
             return entry.repos
         }
-        let repos = try await GitHubRepoSearchClient.trending(period: period, language: language)
+        let repos = try await GitHubTrendingClient.fetch(period: period, language: language,
+                                                         spokenLanguage: spokenLanguage)
         cache[key] = Entry(repos: repos, fetchedAt: Date())
         if let data = try? JSONEncoder().encode(cache) {
             UserDefaults.standard.set(data, forKey: self.key)
@@ -1772,8 +1888,14 @@ final class TrendingStore {
         return repos
     }
 
-    private func cacheKey(_ period: TrendingPeriod, _ language: String?) -> String {
-        "\(period.rawValue)|\(language ?? "all")"
+    func clear() {
+        cache = [:]
+        UserDefaults.standard.removeObject(forKey: key)
+    }
+
+    private func cacheKey(_ period: TrendingPeriod, _ language: String?,
+                          _ spokenLanguage: TrendingSpokenLanguage?) -> String {
+        "\(period.rawValue)|\(language ?? "all")|\(spokenLanguage?.code ?? "any")"
     }
 }
 
@@ -1781,6 +1903,7 @@ struct TrendingView: View {
     let onOpen: (GitHubRepoSummary) -> Void
     @State private var period: TrendingPeriod = .today
     @State private var language: String? = nil
+    @State private var spokenLanguage: TrendingSpokenLanguage? = nil
     @State private var repos: [GitHubRepoSummary] = []
     @State private var loading = false
     @State private var errorText: String? = nil
@@ -1791,10 +1914,11 @@ struct TrendingView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Text(L10n.t("热门推荐", "Trending"))
                     .font(.headline)
-                Spacer()
+                    .lineLimit(1)
+                Spacer(minLength: 4)
                 Menu {
                     Button {
                         language = nil
@@ -1811,13 +1935,39 @@ struct TrendingView: View {
                         }
                     }
                 } label: {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 3) {
                         Text(language ?? L10n.t("全部语言", "All languages"))
                             .font(.subheadline)
+                            .lineLimit(1)
                         Image(systemName: "chevron.down")
                             .font(.caption2)
                     }
-                    .padding(.horizontal, 10)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(Color(uiColor: .tertiarySystemFill)))
+                }
+                Menu {
+                    Button {
+                        spokenLanguage = nil
+                        reload()
+                    } label: {
+                        Text(L10n.t("不限", "Any"))
+                    }
+                    ForEach(TrendingSpokenLanguage.all) { lang in
+                        Button(lang.name) {
+                            spokenLanguage = lang
+                            reload()
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(spokenLanguage?.name ?? L10n.t("交流语言", "Language"))
+                            .font(.subheadline)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.caption2)
+                    }
+                    .padding(.horizontal, 9)
                     .padding(.vertical, 5)
                     .background(Capsule().fill(Color(uiColor: .tertiarySystemFill)))
                 }
@@ -1885,7 +2035,8 @@ struct TrendingView: View {
     @MainActor
     private func reload() {
         loadTask?.cancel()
-        if let cached = TrendingStore.shared.cached(period: period, language: language) {
+        if let cached = TrendingStore.shared.cached(period: period, language: language,
+                                                     spokenLanguage: spokenLanguage) {
             repos = cached
             errorText = nil
             loading = false
@@ -1895,7 +2046,8 @@ struct TrendingView: View {
         errorText = nil
         loadTask = Task {
             do {
-                let list = try await TrendingStore.shared.fetch(period: period, language: language)
+                let list = try await TrendingStore.shared.fetch(period: period, language: language,
+                                                                spokenLanguage: spokenLanguage)
                 guard !Task.isCancelled else { return }
                 repos = list
             } catch {

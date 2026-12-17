@@ -45,6 +45,7 @@ final class CacheManager: ObservableObject {
             try? fm.removeItem(at: item)
         }
         GitHubSourceCenter.shared.clearDiskCaches()
+        TrendingStore.shared.clear()
         UserDefaults.standard.removeObject(forKey: "kSourceIconCacheV1")
         UserDefaults.standard.removeObject(forKey: "kSourceIconProbeCacheV1")
         // Throttle timestamps: clearing them only means the next launch checks/syncs again.

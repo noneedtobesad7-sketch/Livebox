@@ -2048,6 +2048,7 @@ struct SettingsView: View {
         RepoLibraryStore.shared.removeAll()
         URLBookmarkStore.shared.removeAll()
         TranslationCache.shared.removeAll()
+        TrendingStore.shared.clear()
 
         let fm = FileManager.default
         let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -2522,6 +2523,33 @@ struct RepoManagementView: View {
         .padding(.trailing, 6)
     }
 
+    private var pendingBoundSources: [RepoRecord] {
+        library.pendingBinds.values.sorted {
+            $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+        }
+    }
+
+    @ViewBuilder
+    private func pendingBindingRow(_ record: RepoRecord) -> some View {
+        HStack(spacing: 10) {
+            CachedImage(urlString: RepoIconResolver.shared.icon(for: record)) {
+                Image(systemName: "shippingbox").foregroundColor(.secondary)
+            }
+            .frame(width: 30, height: 30)
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(record.name).lineLimit(1)
+                Text(record.fullName).font(.caption).foregroundColor(.secondary).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Text(L10n.t("未安装", "Not installed"))
+                .font(.caption2)
+                .foregroundColor(.orange)
+        }
+        .frame(height: rowHeight)
+        .padding(.trailing, 6)
+    }
+
     private var allBookmarks: [URLBookmark] {
         bookmarkStore.bookmarks.sorted { $0.date > $1.date }
     }
@@ -2741,7 +2769,7 @@ struct RepoManagementView: View {
                 Section {
                     ScrollView(.vertical, showsIndicators: true) {
                         LazyVStack(spacing: 0) {
-                            if boundSources.isEmpty {
+                            if boundSources.isEmpty && pendingBoundSources.isEmpty {
                                 emptyRow(L10n.t("还没有绑定", "No bindings yet"))
                             } else {
                                 ForEach(boundSources, id: \.id) { item in
@@ -2749,16 +2777,22 @@ struct RepoManagementView: View {
                                         bindingRow(item.id, item.bound)
                                     }
                                 }
+                                ForEach(pendingBoundSources) { record in
+                                    editable(onDelete: { library.removePendingBind(record) }) {
+                                        pendingBindingRow(record)
+                                    }
+                                }
                             }
                         }
                         .padding(.trailing, 8)
                     }
-                    .frame(height: listHeight(boundSources.count))
+                    .frame(height: listHeight(boundSources.count + pendingBoundSources.count))
                     .background(ListScrollProbe(handle: scrollHandle))
                 } header: {
                     SourceGroupHeader(
                         title: L10n.t("我的绑定", "My bindings"),
-                        summary: L10n.t("\(boundSources.count) 个应用", "\(boundSources.count) apps")
+                        summary: L10n.t("\(boundSources.count + pendingBoundSources.count) 个应用",
+                                        "\(boundSources.count + pendingBoundSources.count) apps")
                     )
                 }
                 Section {
