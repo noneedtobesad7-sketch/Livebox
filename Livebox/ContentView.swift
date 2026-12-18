@@ -1269,6 +1269,8 @@ struct DirectDownloadView: View {
                     Text(footerSummary)
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(Color(uiColor: .systemBackground))
             .onChange(of: tabReset.tick[2]) { _ in handleDownloadTabReset() }
             }
             .navigationBarTitleDisplayMode(.inline)
@@ -1666,6 +1668,8 @@ struct SettingsView: View {
                 cacheSection
         aboutSection
             }
+            .scrollContentBackground(.hidden)
+            .background(Color(uiColor: .systemBackground))
             .onChange(of: tabReset.tick[3]) { _ in handleSettingsTabReset() }
             .onChange(of: tabReset.settingsSubpageDepth) { oldDepth, newDepth in
                 if oldDepth > 0, newDepth == 0, let section = tabReset.settingsReturnSection {

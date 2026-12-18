@@ -961,7 +961,7 @@ struct GitHubRepoView: View {
         Group {
             if model.showsEmptyHint {
                 VStack(spacing: 10) {
-                    TrendingView { repo in detail = repo }
+                    TrendingView(onlyIPA: model.onlyIPA) { repo in detail = repo }
                     Spacer()
                     Text(L10n.t("输入名称搜索，或选择一个标签", "Type a name or pick a tag to search"))
                         .font(.footnote)
@@ -1035,7 +1035,7 @@ struct GitHubRepoView: View {
         return Group {
             if records.isEmpty {
                 VStack(spacing: 10) {
-                    TrendingView { repo in detail = repo }
+                    TrendingView(onlyIPA: model.onlyIPA) { repo in detail = repo }
                     Spacer()
                     Text(allLibraryRecords.isEmpty
                          ? L10n.t("我的仓库还是空的", "Your repo list is empty")
@@ -1891,20 +1891,25 @@ final class TrendingStore {
     }
 
     func cached(period: TrendingPeriod, language: String?,
-                spokenLanguage: TrendingSpokenLanguage?) -> [GitHubRepoSummary]? {
-        guard let entry = cache[cacheKey(period, language, spokenLanguage)],
+                spokenLanguage: TrendingSpokenLanguage?, onlyIPA: Bool) -> [GitHubRepoSummary]? {
+        guard let entry = cache[cacheKey(period, language, spokenLanguage, onlyIPA)],
               Calendar.current.isDate(entry.fetchedAt, inSameDayAs: Date()) else { return nil }
         return entry.repos
     }
 
     func fetch(period: TrendingPeriod, language: String?,
-               spokenLanguage: TrendingSpokenLanguage?) async throws -> [GitHubRepoSummary] {
-        let key = cacheKey(period, language, spokenLanguage)
+               spokenLanguage: TrendingSpokenLanguage?, onlyIPA: Bool) async throws -> [GitHubRepoSummary] {
+        let key = cacheKey(period, language, spokenLanguage, onlyIPA)
         if let entry = cache[key], Calendar.current.isDate(entry.fetchedAt, inSameDayAs: Date()) {
             return entry.repos
         }
-        let repos = try await GitHubTrendingClient.fetch(period: period, language: language,
+        var repos = try await GitHubTrendingClient.fetch(period: period, language: language,
                                                          spokenLanguage: spokenLanguage)
+        if onlyIPA {
+            let before = repos.count
+            repos = await GitHubRepoSearchClient.withIPAOnly(repos)
+            Logger.shared.log("Trending: onlyIPA filter \(before) -> \(repos.count)")
+        }
         cache[key] = Entry(repos: repos, fetchedAt: Date())
         if let data = try? JSONEncoder().encode(cache) {
             UserDefaults.standard.set(data, forKey: self.key)
@@ -1918,12 +1923,13 @@ final class TrendingStore {
     }
 
     private func cacheKey(_ period: TrendingPeriod, _ language: String?,
-                          _ spokenLanguage: TrendingSpokenLanguage?) -> String {
-        "\(period.rawValue)|\(language ?? "all")|\(spokenLanguage?.code ?? "any")"
+                          _ spokenLanguage: TrendingSpokenLanguage?, _ onlyIPA: Bool) -> String {
+        "\(period.rawValue)|\(language ?? "all")|\(spokenLanguage?.code ?? "any")|\(onlyIPA ? "ipa" : "all")"
     }
 }
 
 struct TrendingView: View {
+    var onlyIPA: Bool = false
     let onOpen: (GitHubRepoSummary) -> Void
     @State private var period: TrendingPeriod = .today
     @State private var language: String? = nil
@@ -2053,6 +2059,7 @@ struct TrendingView: View {
         }
         .padding(.top, 4)
         .onAppear { reload() }
+        .onChange(of: onlyIPA) { _ in reload() }
         .onDisappear { loadTask?.cancel() }
     }
 
@@ -2060,7 +2067,8 @@ struct TrendingView: View {
     private func reload() {
         loadTask?.cancel()
         if let cached = TrendingStore.shared.cached(period: period, language: language,
-                                                     spokenLanguage: spokenLanguage) {
+                                                     spokenLanguage: spokenLanguage,
+                                                     onlyIPA: onlyIPA) {
             repos = cached
             errorText = nil
             loading = false
@@ -2071,7 +2079,8 @@ struct TrendingView: View {
         loadTask = Task {
             do {
                 let list = try await TrendingStore.shared.fetch(period: period, language: language,
-                                                                spokenLanguage: spokenLanguage)
+                                                                spokenLanguage: spokenLanguage,
+                                                                onlyIPA: onlyIPA)
                 guard !Task.isCancelled else { return }
                 repos = list
             } catch {

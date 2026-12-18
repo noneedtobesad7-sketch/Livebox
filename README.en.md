@@ -56,7 +56,7 @@ Livebox itself is a guest running inside LiveContainer, so the UI and the instal
 - "My repos" rows: swipe right to Bind / Unbind, swipe left to Add / Remove tags, long press to Remove repo; bound repos show "Bound"
 - Tags = the 6 fixed tags (matched against repo topics) + your own tags; they filter "My repos" only and do not affect search
 - Downloads and installs from Repos/Store do **not** automatically write a binding or "My repos" entry; binding is always a manual action
-- **Trending**: when no app list is shown (empty search / empty My repos) GitHub trending cards are shown, filterable by Today / This week / This month, programming language and spoken language (Chinese, English, Japanese, ...); results are cached per day and tapping a card opens the repo detail. Hidden while an app list is visible
+- **Trending**: when no app list is shown (empty search / empty My repos) GitHub trending cards are shown, filterable by Today / This week / This month, programming language and spoken language (Chinese, English, Japanese, ...); results are cached per day and tapping a card opens the repo detail; with "Only ipa" on, only repos with an `.ipa` asset in their releases are kept. Hidden while an app list is visible
 - Top-right **Add** sheet defaults to "My repos" and also offers My sources / My bindings / My external links; the four tabs are rounded segmented buttons (the selected tab widens to show its full title). My repos: one repo link or `owner/repo` per line; My sources: one source URL per line; My bindings: binding JSON; My external links: name + URL
 - Settings › Manage sources can hide repos/links (show switch), enable/disable source files (source switch) and show/hide bound apps (binding switch); the "My repos" list hides hidden repos
 
