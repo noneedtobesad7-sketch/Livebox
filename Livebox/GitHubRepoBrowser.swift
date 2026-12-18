@@ -202,6 +202,55 @@ enum GitHubRepoSearchClient {
         return try JSONDecoder().decode(Payload.self, from: data).items
     }
 
+    /// Later pages for trending (GitHub's Trending page has no pagination).
+    static func trendingPage(period: TrendingPeriod, language: String?, page: Int) async throws -> [GitHubRepoSummary] {
+        var parts = ["created:>=\(trendingSince(period))"]
+        if let language, !language.isEmpty { parts.append("language:\(language)") }
+        return try await trendingSearch(query: parts.joined(separator: " "), perPage: 10, page: page)
+    }
+
+    /// "Only ipa": GitHub's general Trending page rarely contains ipa repos, so search ipa-related
+    /// repos created in the period and keep only those whose release contains an .ipa asset.
+    static func ipaTrending(period: TrendingPeriod, language: String?, page: Int) async throws -> [GitHubRepoSummary] {
+        var parts = ["ipa in:name,description,readme", "created:>=\(trendingSince(period))"]
+        if let language, !language.isEmpty { parts.append("language:\(language)") }
+        let raw = try await trendingSearch(query: parts.joined(separator: " "), perPage: 20, page: page)
+        return await withIPAOnly(raw)
+    }
+
+    private static func trendingSince(_ period: TrendingPeriod) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        formatter.dateFormat = "yyyy-MM-dd"
+        let since = Calendar(identifier: .gregorian).date(byAdding: .day, value: -period.days, to: Date()) ?? Date()
+        return formatter.string(from: since)
+    }
+
+    private static func trendingSearch(query: String, perPage: Int, page: Int) async throws -> [GitHubRepoSummary] {
+        var comps = URLComponents(string: "https://api.github.com/search/repositories")!
+        comps.queryItems = [
+            URLQueryItem(name: "q", value: query),
+            URLQueryItem(name: "sort", value: "stars"),
+            URLQueryItem(name: "order", value: "desc"),
+            URLQueryItem(name: "per_page", value: "\(perPage)"),
+            URLQueryItem(name: "page", value: "\(page)")
+        ]
+        var request = URLRequest(url: comps.url!)
+        request.timeoutInterval = 20
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("Livebox", forHTTPHeaderField: "User-Agent")
+        if let token = UserDefaults.standard.string(forKey: "kGitHubToken"), !token.isEmpty {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw RepoSearchError.http(-1) }
+        if http.statusCode == 403 || http.statusCode == 429 { throw RepoSearchError.rateLimited }
+        guard http.statusCode == 200 else { throw RepoSearchError.http(http.statusCode) }
+        struct Payload: Decodable { let items: [GitHubRepoSummary] }
+        return try JSONDecoder().decode(Payload.self, from: data).items
+    }
+
     static func withIPAOnly(_ repos: [GitHubRepoSummary]) async -> [GitHubRepoSummary] {
         let token = UserDefaults.standard.string(forKey: "kGitHubToken")
         return await withTaskGroup(of: (Int, Bool).self) { group in
@@ -1903,18 +1952,29 @@ final class TrendingStore {
         if let entry = cache[key], Calendar.current.isDate(entry.fetchedAt, inSameDayAs: Date()) {
             return entry.repos
         }
-        var repos = try await GitHubTrendingClient.fetch(period: period, language: language,
-                                                         spokenLanguage: spokenLanguage)
+        let repos: [GitHubRepoSummary]
         if onlyIPA {
-            let before = repos.count
-            repos = await GitHubRepoSearchClient.withIPAOnly(repos)
-            Logger.shared.log("Trending: onlyIPA filter \(before) -> \(repos.count)")
+            repos = try await GitHubRepoSearchClient.ipaTrending(period: period, language: language, page: 1)
+            Logger.shared.log("Trending ipa: \(period.rawValue) \(language ?? "all") -> \(repos.count)")
+        } else {
+            repos = try await GitHubTrendingClient.fetch(period: period, language: language,
+                                                         spokenLanguage: spokenLanguage)
         }
         cache[key] = Entry(repos: repos, fetchedAt: Date())
         if let data = try? JSONEncoder().encode(cache) {
             UserDefaults.standard.set(data, forKey: self.key)
         }
         return repos
+    }
+
+    /// Next batches for the horizontal carousel. Trending page itself has no pagination, so later
+    /// batches come from GitHub search (created in the period, sorted by stars).
+    func fetchMore(period: TrendingPeriod, language: String?,
+                   onlyIPA: Bool, page: Int) async throws -> [GitHubRepoSummary] {
+        if onlyIPA {
+            return try await GitHubRepoSearchClient.ipaTrending(period: period, language: language, page: page)
+        }
+        return try await GitHubRepoSearchClient.trendingPage(period: period, language: language, page: page)
     }
 
     func clear() {
@@ -1938,6 +1998,10 @@ struct TrendingView: View {
     @State private var loading = false
     @State private var errorText: String? = nil
     @State private var loadTask: Task<Void, Never>? = nil
+    @State private var loadingMore = false
+    @State private var hasMore = true
+    @State private var nextPage = 1
+    @State private var loadMoreTask: Task<Void, Never>? = nil
 
     private static let languages = ["Swift", "Objective-C", "Kotlin", "Java", "JavaScript",
                                     "TypeScript", "Python", "Go", "Rust", "C", "C++", "C#"]
@@ -2050,6 +2114,13 @@ struct TrendingView: View {
                                 TrendingCard(repo: repo)
                             }
                             .buttonStyle(.plain)
+                            .onAppear {
+                                if repo.id == repos.last?.id { loadMore() }
+                            }
+                        }
+                        if loadingMore {
+                            ProgressView()
+                                .frame(width: 80, height: 150)
                         }
                     }
                     .padding(.horizontal)
@@ -2060,12 +2131,26 @@ struct TrendingView: View {
         .padding(.top, 4)
         .onAppear { reload() }
         .onChange(of: onlyIPA) { _ in reload() }
-        .onDisappear { loadTask?.cancel() }
+        .onDisappear {
+            loadTask?.cancel()
+            loadMoreTask?.cancel()
+            loadingMore = false
+        }
+    }
+
+    @MainActor
+    private func resetPaging() {
+        loadMoreTask?.cancel()
+        loadingMore = false
+        nextPage = onlyIPA ? 2 : 1
+        // GitHub's Trending page (used when a spoken language is selected) has no pagination.
+        hasMore = spokenLanguage == nil
     }
 
     @MainActor
     private func reload() {
         loadTask?.cancel()
+        resetPaging()
         if let cached = TrendingStore.shared.cached(period: period, language: language,
                                                      spokenLanguage: spokenLanguage,
                                                      onlyIPA: onlyIPA) {
@@ -2088,6 +2173,44 @@ struct TrendingView: View {
                 errorText = error.localizedDescription
             }
             loading = false
+        }
+    }
+
+    @MainActor
+    private func loadMore() {
+        guard hasMore, !loadingMore, !loading, spokenLanguage == nil else { return }
+        loadingMore = true
+        let startPage = nextPage
+        let seen = Set(repos.map(\.fullName))
+        loadMoreTask = Task {
+            var added: [GitHubRepoSummary] = []
+            var names = seen
+            var page = startPage
+            var attempts = 0
+            while added.isEmpty && attempts < 3 && page <= 10 {
+                if let batch = try? await TrendingStore.shared.fetchMore(period: period, language: language,
+                                                                         onlyIPA: onlyIPA, page: page) {
+                    Logger.shared.log("Trending more: \(period.rawValue) page \(page) -> \(batch.count)")
+                    for item in batch where !names.contains(item.fullName) {
+                        names.insert(item.fullName)
+                        added.append(item)
+                    }
+                }
+                page += 1
+                attempts += 1
+            }
+            guard !Task.isCancelled else {
+                loadingMore = false
+                return
+            }
+            if added.isEmpty {
+                hasMore = false
+            } else {
+                repos.append(contentsOf: added)
+                nextPage = page
+                if page > 10 { hasMore = false }
+            }
+            loadingMore = false
         }
     }
 }

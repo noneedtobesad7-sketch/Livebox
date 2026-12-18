@@ -1116,12 +1116,14 @@ struct DirectDownloadView: View {
                         if let url = URL(string: final) { downloadManager.startDownload(url: url); urlString = "" }
                     }.disabled(urlString.isEmpty)
                 } header: { Text("Download from URL") }
+                .listRowBackground(Color(uiColor: .secondarySystemBackground))
                 if !downloadManager.downloadStates.isEmpty {
                     Section {
                         ForEach(downloadManager.downloadStates.keys.sorted(by: { $0.absoluteString < $1.absoluteString }), id: \.self) { url in
                             DownloadRow(url: url, status: downloadManager.getStatus(for: url), viewModel: viewModel)
                         }
                     } header: { Text("Active Downloads") }
+                .listRowBackground(Color(uiColor: .secondarySystemBackground))
                 }
                 Section {
                     if visibleBookmarks.isEmpty {
@@ -1173,6 +1175,7 @@ struct DirectDownloadView: View {
                         .buttonStyle(.plain)
                     }
                 }
+                .listRowBackground(Color(uiColor: .secondarySystemBackground))
 
                 if !downloadManager.downloadHistory.isEmpty {
                     Section {
@@ -1197,6 +1200,7 @@ struct DirectDownloadView: View {
                         }
                     }
                 }
+                .listRowBackground(Color(uiColor: .secondarySystemBackground))
 
                 Section {
                     Picker("", selection: $fileScope) {
@@ -1268,6 +1272,7 @@ struct DirectDownloadView: View {
                 } footer: {
                     Text(footerSummary)
                 }
+                .listRowBackground(Color(uiColor: .secondarySystemBackground))
             }
             .scrollContentBackground(.hidden)
             .background(Color(uiColor: .systemBackground))
@@ -1656,17 +1661,29 @@ struct SettingsView: View {
             ScrollViewReader { proxy in
             List {
                 appearanceSection
+                    .listRowBackground(Color(uiColor: .secondarySystemBackground))
                 directoriesSection
-        runtimeSection
+                    .listRowBackground(Color(uiColor: .secondarySystemBackground))
+                runtimeSection
+                    .listRowBackground(Color(uiColor: .secondarySystemBackground))
                 repoSection
+                    .listRowBackground(Color(uiColor: .secondarySystemBackground))
                 storeSection
+                    .listRowBackground(Color(uiColor: .secondarySystemBackground))
                 updatesSection
+                    .listRowBackground(Color(uiColor: .secondarySystemBackground))
                 githubSourcesSection
+                    .listRowBackground(Color(uiColor: .secondarySystemBackground))
                 repositoriesSection
+                    .listRowBackground(Color(uiColor: .secondarySystemBackground))
                 dataRestoreSection
+                    .listRowBackground(Color(uiColor: .secondarySystemBackground))
                 logsSection
+                    .listRowBackground(Color(uiColor: .secondarySystemBackground))
                 cacheSection
-        aboutSection
+                    .listRowBackground(Color(uiColor: .secondarySystemBackground))
+                aboutSection
+                    .listRowBackground(Color(uiColor: .secondarySystemBackground))
             }
             .scrollContentBackground(.hidden)
             .background(Color(uiColor: .systemBackground))
