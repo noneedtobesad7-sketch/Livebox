@@ -1095,6 +1095,32 @@ struct DirectDownloadView: View {
         }
     }
 
+    @ViewBuilder
+    private var downloadHistorySection: some View {
+        Section {
+            ScrollView {
+                VStack(spacing: 4) {
+                    ForEach(downloadManager.downloadHistory) { record in
+                        DownloadHistoryRow(record: record)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            .frame(maxHeight: 186)
+        } header: {
+            HStack {
+                Text(L10n.t("下载记录", "Recent downloads"))
+                Spacer()
+                Button(L10n.t("清空", "Clear")) {
+                    downloadManager.clearDownloadHistory()
+                }
+                .font(.caption)
+                .foregroundColor(.red)
+            }
+        }
+        .listRowBackground(Color(uiColor: .secondarySystemBackground))
+    }
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
@@ -1178,29 +1204,8 @@ struct DirectDownloadView: View {
                 .listRowBackground(Color(uiColor: .secondarySystemBackground))
 
                 if !downloadManager.downloadHistory.isEmpty {
-                    Section {
-                        ScrollView {
-                            VStack(spacing: 4) {
-                                ForEach(downloadManager.downloadHistory) { record in
-                                    DownloadHistoryRow(record: record)
-                                }
-                            }
-                            .padding(.vertical, 2)
-                        }
-                        .frame(maxHeight: 186)
-                    } header: {
-                        HStack {
-                            Text(L10n.t("下载记录", "Recent downloads"))
-                            Spacer()
-                            Button(L10n.t("清空", "Clear")) {
-                                downloadManager.clearDownloadHistory()
-                            }
-                            .font(.caption)
-                            .foregroundColor(.red)
-                        }
-                    }
+                    downloadHistorySection
                 }
-                .listRowBackground(Color(uiColor: .secondarySystemBackground))
 
                 Section {
                     Picker("", selection: $fileScope) {
