@@ -352,6 +352,11 @@ final class RepoLibraryStore: ObservableObject {
         save()
     }
 
+    func unignoreTrending(_ record: RepoRecord) {
+        ignoredTrendingRepos.removeValue(forKey: record.fullName)
+        save()
+    }
+
     func markTrendingViewed(_ fullName: String) {
         if trendingViewedRepos.insert(fullName).inserted { save() }
     }
@@ -1429,6 +1434,17 @@ struct RepoDetailView: View {
                             library.remove(record)
                         } else {
                             library.addMine(record)
+                            library.markTrendingAdded(record.fullName)
+                        }
+                    }
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    if library.isTrendingIgnored(record.fullName) {
+                        Button(L10n.t("已忽略", "Ignored")) { }
+                            .disabled(true)
+                    } else {
+                        Button(L10n.t("忽略仓库", "Ignore")) {
+                            library.ignoreTrending(record)
                         }
                     }
                 }
@@ -1999,8 +2015,8 @@ enum TrendingAlgorithm: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .githubTrending: return L10n.t("GitHub 热门", "GitHub Trending")
-        case .personalized: return L10n.t("个性化推荐", "For You")
+        case .githubTrending: return L10n.t("GitHub 热门", "Trending")
+        case .personalized: return L10n.t("个性推荐", "For You")
         }
     }
 }
@@ -2037,6 +2053,7 @@ struct GitHubTrendingFeedProvider: TrendingFeedProvider {
         return raw.filter { repo in
             !excluding.contains(repo.fullName)
                 && !library.isTrendingIgnored(repo.fullName)
+                && !library.trendingAddedRepos.contains(repo.fullName)
                 && !library.containsRepo(fullName: repo.fullName)
         }
     }
@@ -2107,6 +2124,7 @@ struct PersonalizedTrendingFeedProvider: TrendingFeedProvider {
         var list = merged.values.filter { repo in
             !excluding.contains(repo.fullName)
                 && !library.isTrendingIgnored(repo.fullName)
+                && !library.trendingAddedRepos.contains(repo.fullName)
                 && !library.containsRepo(fullName: repo.fullName)
         }
         list = list.filter { repo in
@@ -2307,6 +2325,7 @@ final class TrendingViewModel: ObservableObject {
             let repo = buffer.removeFirst()
             if seenThisSession.contains(repo.fullName) { continue }
             if library.isTrendingIgnored(repo.fullName) { continue }
+            if library.trendingAddedRepos.contains(repo.fullName) { continue }
             if library.containsRepo(fullName: repo.fullName) { continue }
             seenThisSession.insert(repo.fullName)
             return repo
@@ -2394,6 +2413,7 @@ struct TrendingView: View {
                 .font(.footnote.weight(selected ? .semibold : .regular))
                 .foregroundColor(selected ? .primary : .secondary)
                 .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 5)
                 .background(
@@ -2561,8 +2581,11 @@ struct TrendingCard: View {
     let onAdd: () -> Void
     let onIgnore: () -> Void
 
+    @State private var translatedDescription: String? = nil
+    @State private var showingTranslation = false
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 0) {
             Button(action: onOpen) {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .top, spacing: 10) {
@@ -2576,23 +2599,28 @@ struct TrendingCard: View {
                                 .font(.headline)
                                 .foregroundColor(.primary)
                                 .lineLimit(1)
-                            Text("@\(repo.owner.login)")
+                            Text(L10n.t("作者：", "Author: ") + repo.owner.login)
                                 .font(.caption2)
                                 .foregroundColor(.secondary)
                                 .lineLimit(1)
-                            Text(repo.fullName)
+                            Text(L10n.t("仓库：", "Repo: ") + repo.fullName)
                                 .font(.caption2)
                                 .foregroundColor(.secondary)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                         }
                         Spacer(minLength: 0)
+                        if let description = repo.description, !description.isEmpty {
+                            TranslateToggleButton(original: description,
+                                                  translatedText: $translatedDescription,
+                                                  showingTranslation: $showingTranslation)
+                        }
                     }
                     if let description = repo.description, !description.isEmpty {
-                        Text(description)
+                        Text(showingTranslation ? (translatedDescription ?? description) : description)
                             .font(.caption)
                             .foregroundColor(.secondary)
-                            .lineLimit(3)
+                            .lineLimit(4)
                             .multilineTextAlignment(.leading)
                     }
                 }
@@ -2600,6 +2628,8 @@ struct TrendingCard: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+
+            Spacer(minLength: 4)
 
             Button(action: onOpen) {
                 HStack(spacing: 12) {
@@ -2611,6 +2641,8 @@ struct TrendingCard: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+
+            Spacer(minLength: 4)
 
             Button(action: onOpen) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -2639,7 +2671,7 @@ struct TrendingCard: View {
             }
             .buttonStyle(.plain)
 
-            Spacer(minLength: 0)
+            Spacer(minLength: 4)
 
             HStack(spacing: 8) {
                 Button(action: onAdd) {
@@ -2739,5 +2771,54 @@ struct TrendingRoundSummaryCard: View {
                 .font(.title2.weight(.bold))
         }
         .frame(maxWidth: .infinity)
+    }
+}
+
+struct IgnoredReposView: View {
+    @ObservedObject private var library = RepoLibraryStore.shared
+
+    private var records: [RepoRecord] {
+        library.ignoredTrendingRepos.values.sorted {
+            $0.fullName.localizedCaseInsensitiveCompare($1.fullName) == .orderedAscending
+        }
+    }
+
+    var body: some View {
+        List {
+            Section {
+                if records.isEmpty {
+                    Text(L10n.t("还没有忽略的仓库", "No ignored repositories yet"))
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                } else {
+                    ForEach(records) { record in
+                        HStack(spacing: 10) {
+                            CachedImage(urlString: RepoIconResolver.shared.icon(for: record)) {
+                                Image(systemName: "shippingbox").foregroundColor(.secondary)
+                            }
+                            .frame(width: 34, height: 34)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(record.name).lineLimit(1)
+                                Text(record.fullName).font(.caption).foregroundColor(.secondary).lineLimit(1)
+                            }
+                            Spacer(minLength: 8)
+                            Button(L10n.t("移出忽略", "Unignore")) {
+                                library.unignoreTrending(record)
+                            }
+                            .font(.caption)
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                    .onDelete { offsets in
+                        for index in offsets { library.unignoreTrending(records[index]) }
+                    }
+                }
+            }
+        }
+        .navigationTitle(L10n.t("已忽略仓库", "Ignored repositories"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
     }
 }

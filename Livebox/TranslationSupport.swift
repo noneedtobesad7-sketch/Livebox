@@ -170,3 +170,89 @@ private struct TranslatableTextBody: View {
         configuration = TranslationSession.Configuration(source: source, target: TranslationTarget.language)
     }
 }
+
+/// Compact 翻译/原文 toggle used by the trend card (translates only the description).
+struct TranslateToggleButton: View {
+    let original: String
+    @Binding var translatedText: String?
+    @Binding var showingTranslation: Bool
+
+    var body: some View {
+        if #available(iOS 18.0, *) {
+            TranslateToggleButton18(original: original,
+                                    translatedText: $translatedText,
+                                    showingTranslation: $showingTranslation)
+        } else {
+            EmptyView()
+        }
+    }
+}
+
+@available(iOS 18.0, *)
+private struct TranslateToggleButton18: View {
+    let original: String
+    @Binding var translatedText: String?
+    @Binding var showingTranslation: Bool
+    @State private var configuration: TranslationSession.Configuration?
+    @State private var isTranslating = false
+
+    var body: some View {
+        Button {
+            start()
+        } label: {
+            if isTranslating {
+                ProgressView().controlSize(.mini)
+            } else {
+                Text(showingTranslation ? L10n.t("原文", "Original") : L10n.t("翻译", "Translate"))
+                    .font(.caption2)
+            }
+        }
+        .buttonStyle(.plain)
+        .foregroundColor(.blue)
+        .disabled(isTranslating)
+        .translationTask(configuration) { session in
+            let text = original
+            let target = TranslationTarget.identifier
+            if let cached = await MainActor.run(body: { TranslationCache.shared.cached(for: text, target: target) }) {
+                await MainActor.run {
+                    translatedText = cached
+                    showingTranslation = true
+                    isTranslating = false
+                }
+                return
+            }
+            do {
+                let response = try await session.translate(text)
+                let result = response.targetText
+                await MainActor.run {
+                    TranslationCache.shared.set(result, for: text, target: target)
+                    translatedText = result
+                    showingTranslation = true
+                    isTranslating = false
+                }
+            } catch {
+                await MainActor.run {
+                    isTranslating = false
+                    Logger.shared.error("Translation failed: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    private func start() {
+        if translatedText != nil {
+            showingTranslation.toggle()
+            return
+        }
+        let target = TranslationTarget.identifier
+        if let cached = TranslationCache.shared.cached(for: original, target: target) {
+            translatedText = cached
+            showingTranslation = true
+            return
+        }
+        isTranslating = true
+        configuration = nil
+        let source: Locale.Language? = nil
+        configuration = TranslationSession.Configuration(source: source, target: TranslationTarget.language)
+    }
+}

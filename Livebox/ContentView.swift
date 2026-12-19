@@ -1675,7 +1675,7 @@ struct SettingsView: View {
                     .listRowBackground(Color(uiColor: .secondarySystemBackground))
                 repoSection
                     .listRowBackground(Color(uiColor: .secondarySystemBackground))
-                trendingSection
+                interestProfileSection
                     .listRowBackground(Color(uiColor: .secondarySystemBackground))
                 storeSection
                     .listRowBackground(Color(uiColor: .secondarySystemBackground))
@@ -1889,24 +1889,26 @@ struct SettingsView: View {
         }
     }
 
-    @ViewBuilder private var trendingSection: some View {
-        Section(L10n.t("热门推荐", "Trending")) {
-            Picker(L10n.t("推荐算法", "Recommendation algorithm"), selection: $trendingAlgorithmRaw) {
-                ForEach(TrendingAlgorithm.allCases) { option in
-                    Text(option.title).tag(option.rawValue)
-                }
-            }
-            if !repoLibrary.ignoredTrendingRepos.isEmpty {
-                Button(L10n.t("恢复已忽略的推荐仓库（\(repoLibrary.ignoredTrendingRepos.count)）",
-                              "Restore ignored trending repos (\(repoLibrary.ignoredTrendingRepos.count))")) {
-                    repoLibrary.clearIgnoredTrending()
-                }
+    @ViewBuilder private var interestProfileSection: some View {
+        Section(L10n.t("兴趣画像", "Interest profile")) {
+            HStack(spacing: 10) {
+                Button(L10n.t("查看画像", "View profile")) { }
+                    .buttonStyle(.bordered)
+                    .frame(maxWidth: .infinity)
+                Button(L10n.t("重置画像", "Reset profile")) { }
+                    .buttonStyle(.bordered)
+                    .frame(maxWidth: .infinity)
             }
         }
     }
 
     @ViewBuilder private var repoSection: some View {
         Section(L10n.t("仓库", "Repos")) {
+            Picker(L10n.t("推荐算法", "Recommendation algorithm"), selection: $trendingAlgorithmRaw) {
+                ForEach(TrendingAlgorithm.allCases) { option in
+                    Text(option.title).tag(option.rawValue)
+                }
+            }
             HStack {
                 Text(L10n.t("翻译启动状态", "Translation status"))
                 Spacer()
@@ -1922,6 +1924,16 @@ struct SettingsView: View {
                         "On-device translation follows the app language (now: \(translationLanguageLabel)); the first translation prompts to download the language pack."))
                 .font(.caption)
                 .foregroundColor(.secondary)
+            NavigationLink {
+                IgnoredReposView()
+            } label: {
+                HStack {
+                    Text(L10n.t("已忽略仓库", "Ignored repositories"))
+                    Spacer()
+                    Text("\(repoLibrary.ignoredTrendingRepos.count)")
+                        .foregroundColor(.secondary)
+                }
+            }
         }
     }
 
