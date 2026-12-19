@@ -23,11 +23,16 @@ struct GitHubRepoSummary: Codable, Identifiable, Hashable {
     let stars: Int
     let updatedAt: String?
     let topics: [String]?
+    var forks: Int? = nil
+    var openIssues: Int? = nil
+    var language: String? = nil
 
     enum CodingKeys: String, CodingKey {
-        case id, name, owner, description, topics
+        case id, name, owner, description, topics, language
         case fullName = "full_name"
         case stars = "stargazers_count"
+        case forks = "forks_count"
+        case openIssues = "open_issues_count"
         case updatedAt = "updated_at"
     }
 
@@ -35,7 +40,7 @@ struct GitHubRepoSummary: Codable, Identifiable, Hashable {
     var record: RepoRecord {
         RepoRecord(fullName: fullName, name: name, owner: owner.login,
                    avatarURL: owner.avatarURL, description: description,
-                   stars: stars, topics: topics)
+                   stars: stars, topics: topics, language: language)
     }
 }
 
@@ -47,6 +52,7 @@ struct RepoRecord: Codable, Identifiable, Hashable {
     let description: String?
     let stars: Int
     let topics: [String]?
+    var language: String? = nil
 
     var id: String { fullName }
     var ref: GitHubSourceRef? { GitHubSourceRef(owner: owner, repo: name) }
@@ -218,7 +224,18 @@ enum GitHubRepoSearchClient {
         return await withIPAOnly(raw)
     }
 
-    private static func trendingSince(_ period: TrendingPeriod) -> String {
+    static func byTopic(topic: String, language: String?, period: TrendingPeriod, page: Int) async throws -> [GitHubRepoSummary] {
+        var parts = ["topic:\(topic)", "created:>=\(trendingSince(period))"]
+        if let language, !language.isEmpty { parts.append("language:\(language)") }
+        return try await trendingSearch(query: parts.joined(separator: " "), perPage: 10, page: page)
+    }
+
+    static func byLanguage(_ language: String, period: TrendingPeriod, page: Int) async throws -> [GitHubRepoSummary] {
+        let parts = ["language:\(language)", "created:>=\(trendingSince(period))"]
+        return try await trendingSearch(query: parts.joined(separator: " "), perPage: 10, page: page)
+    }
+
+    static func trendingSince(_ period: TrendingPeriod) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(identifier: "UTC")
@@ -286,6 +303,7 @@ final class RepoLibraryStore: ObservableObject {
     @Published private(set) var pendingAssets: [String: String] = [:]
     @Published private(set) var hiddenRepos: Set<String> = []
     @Published private(set) var hiddenPendingBinds: Set<String> = []
+    @Published private(set) var ignoredTrendingRepos: [String: RepoRecord] = [:]
 
     private let fileURL: URL
 
@@ -311,6 +329,24 @@ final class RepoLibraryStore: ObservableObject {
         } else {
             hiddenRepos.remove(record.fullName)
         }
+        save()
+    }
+
+    func containsRepo(fullName: String) -> Bool {
+        mine.contains { $0.fullName == fullName } || followed.contains { $0.fullName == fullName }
+    }
+
+    func isTrendingIgnored(_ fullName: String) -> Bool {
+        ignoredTrendingRepos[fullName] != nil
+    }
+
+    func ignoreTrending(_ record: RepoRecord) {
+        ignoredTrendingRepos[record.fullName] = record
+        save()
+    }
+
+    func clearIgnoredTrending() {
+        ignoredTrendingRepos = [:]
         save()
     }
 
@@ -427,7 +463,8 @@ final class RepoLibraryStore: ObservableObject {
         let payload = Payload(followed: followed, mine: mine, userTags: userTags,
                               pendingBinds: pendingBinds, pendingAssets: pendingAssets,
                               hiddenRepos: Array(hiddenRepos),
-                              hiddenPendingBinds: Array(hiddenPendingBinds))
+                              hiddenPendingBinds: Array(hiddenPendingBinds),
+                              ignoredTrendingRepos: ignoredTrendingRepos)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         guard let data = try? encoder.encode(payload),
@@ -489,6 +526,7 @@ final class RepoLibraryStore: ObservableObject {
         for (key, url) in payload.pendingAssets ?? [:] { pendingAssets[key] = url }
         for name in payload.hiddenRepos ?? [] { hiddenRepos.insert(name) }
         for name in payload.hiddenPendingBinds ?? [] { hiddenPendingBinds.insert(name) }
+        for (key, record) in payload.ignoredTrendingRepos ?? [:] { ignoredTrendingRepos[key] = record }
         save()
         return summary
     }
@@ -502,6 +540,7 @@ final class RepoLibraryStore: ObservableObject {
         pendingAssets = [:]
         hiddenRepos = []
         hiddenPendingBinds = []
+        ignoredTrendingRepos = [:]
         try? FileManager.default.removeItem(at: fileURL)
         save()
     }
@@ -514,6 +553,7 @@ final class RepoLibraryStore: ObservableObject {
         var pendingAssets: [String: String]?
         var hiddenRepos: [String]?
         var hiddenPendingBinds: [String]?
+        var ignoredTrendingRepos: [String: RepoRecord]?
     }
 
     private func load() {
@@ -526,13 +566,15 @@ final class RepoLibraryStore: ObservableObject {
         pendingAssets = payload.pendingAssets ?? [:]
         hiddenRepos = Set(payload.hiddenRepos ?? [])
         hiddenPendingBinds = Set(payload.hiddenPendingBinds ?? [])
+        ignoredTrendingRepos = payload.ignoredTrendingRepos ?? [:]
     }
 
     private func save() {
         let payload = Payload(followed: followed, mine: mine, userTags: userTags,
                               pendingBinds: pendingBinds, pendingAssets: pendingAssets,
                               hiddenRepos: Array(hiddenRepos),
-                              hiddenPendingBinds: Array(hiddenPendingBinds))
+                              hiddenPendingBinds: Array(hiddenPendingBinds),
+                              ignoredTrendingRepos: ignoredTrendingRepos)
         guard let data = try? JSONEncoder().encode(payload) else { return }
         try? data.write(to: fileURL, options: .atomic)
     }
@@ -1888,6 +1930,11 @@ enum GitHubTrendingClient {
             if let starText = firstGroup("stargazers\"[\\s\\S]*?</svg>\\s*([0-9,]+)</a>", in: article) {
                 stars = Int(starText.replacingOccurrences(of: ",", with: "")) ?? 0
             }
+            var forks: Int? = nil
+            if let forkText = firstGroup("forks\"[\\s\\S]*?</svg>\\s*([0-9,]+)</a>", in: article) {
+                forks = Int(forkText.replacingOccurrences(of: ",", with: ""))
+            }
+            let language = firstGroup("itemprop=\"programmingLanguage\">([^<]+)<", in: article)
             out.append(GitHubRepoSummary(
                 id: abs(fullName.hashValue),
                 name: name,
@@ -1896,7 +1943,10 @@ enum GitHubTrendingClient {
                 description: description,
                 stars: stars,
                 updatedAt: nil,
-                topics: nil))
+                topics: nil,
+                forks: forks,
+                openIssues: nil,
+                language: language))
         }
         return out
     }
@@ -1922,6 +1972,140 @@ enum GitHubTrendingClient {
 
 /// Same-day cache for trending results, so switching tabs or reopening the page does not spend
 /// GitHub search calls.
+enum TrendingAlgorithm: String, CaseIterable, Identifiable {
+    case githubTrending = "github"
+    case personalized = "personal"
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .githubTrending: return L10n.t("GitHub 热门", "GitHub Trending")
+        case .personalized: return L10n.t("个性化推荐", "For You")
+        }
+    }
+}
+
+struct TrendingContext: Equatable {
+    var period: TrendingPeriod
+    var language: String?
+    var spokenLanguage: TrendingSpokenLanguage?
+    var onlyIPA: Bool
+}
+
+/// One recommendation source. To add another algorithm later: add a case to TrendingAlgorithm and
+/// a conforming provider here; the store and carousel UI stay unchanged.
+@MainActor
+protocol TrendingFeedProvider {
+    func fetchBatch(context: TrendingContext, page: Int, excluding: Set<String>) async throws -> [GitHubRepoSummary]
+}
+
+/// Current behaviour: GitHub's Trending page (or ipa-search when "Only ipa" is on), with later
+/// pages coming from GitHub search because the Trending page has no pagination.
+@MainActor
+struct GitHubTrendingFeedProvider: TrendingFeedProvider {
+    func fetchBatch(context: TrendingContext, page: Int, excluding: Set<String>) async throws -> [GitHubRepoSummary] {
+        let raw: [GitHubRepoSummary]
+        if context.onlyIPA {
+            raw = try await GitHubRepoSearchClient.ipaTrending(period: context.period, language: context.language, page: page)
+        } else if page <= 1 {
+            raw = try await GitHubTrendingClient.fetch(period: context.period, language: context.language,
+                                                       spokenLanguage: context.spokenLanguage)
+        } else {
+            raw = try await GitHubRepoSearchClient.trendingPage(period: context.period, language: context.language, page: page)
+        }
+        let library = RepoLibraryStore.shared
+        return raw.filter { repo in
+            !excluding.contains(repo.fullName)
+                && !library.isTrendingIgnored(repo.fullName)
+                && !library.containsRepo(fullName: repo.fullName)
+        }
+    }
+}
+
+/// Personalised feed: topics/languages of repos the user added are positive signals; topics and
+/// languages of repos explicitly ignored are negative signals. The scoring is intentionally simple
+/// so it can be replaced without touching the UI.
+@MainActor
+struct PersonalizedTrendingFeedProvider: TrendingFeedProvider {
+    struct Interests {
+        var topics: [String] = []
+        var languages: [String] = []
+        var blockedTopics: Set<String> = []
+        var blockedLanguages: Set<String> = []
+    }
+
+    static func currentInterests() -> Interests {
+        let library = RepoLibraryStore.shared
+        var topicScore: [String: Int] = [:]
+        var languageScore: [String: Int] = [:]
+        func add(_ record: RepoRecord, weight: Int) {
+            for topic in record.topics ?? [] {
+                topicScore[topic.lowercased(), default: 0] += weight
+            }
+            if let lang = record.language?.lowercased(), !lang.isEmpty {
+                languageScore[lang, default: 0] += weight
+            }
+        }
+        for record in library.mine { add(record, weight: 2) }
+        for record in library.followed { add(record, weight: 2) }
+        for record in library.ignoredTrendingRepos.values { add(record, weight: -2) }
+
+        var result = Interests()
+        result.topics = topicScore.filter { $0.value > 0 }.sorted { $0.value > $1.value }.map(\.key)
+        result.languages = languageScore.filter { $0.value > 0 }.sorted { $0.value > $1.value }.map(\.key)
+        result.blockedTopics = Set(topicScore.filter { $0.value <= 0 }.keys)
+        result.blockedLanguages = Set(languageScore.filter { $0.value <= 0 }.keys)
+        return result
+    }
+
+    func fetchBatch(context: TrendingContext, page: Int, excluding: Set<String>) async throws -> [GitHubRepoSummary] {
+        let interests = Self.currentInterests()
+        let topics = Array(interests.topics.prefix(3))
+        let languages = Array(interests.languages.prefix(2))
+        if topics.isEmpty && languages.isEmpty {
+            return try await GitHubTrendingFeedProvider().fetchBatch(context: context, page: page, excluding: excluding)
+        }
+        var merged: [String: GitHubRepoSummary] = [:]
+        let cat = context
+        await withTaskGroup(of: [GitHubRepoSummary].self) { group in
+            for topic in topics {
+                group.addTask {
+                    (try? await GitHubRepoSearchClient.byTopic(topic: topic, language: cat.language,
+                                                                period: cat.period, page: page)) ?? []
+                }
+            }
+            for language in languages {
+                group.addTask {
+                    (try? await GitHubRepoSearchClient.byLanguage(language, period: cat.period, page: page)) ?? []
+                }
+            }
+            for await batch in group {
+                for repo in batch { merged[repo.fullName] = repo }
+            }
+        }
+        let library = RepoLibraryStore.shared
+        var list = merged.values.filter { repo in
+            !excluding.contains(repo.fullName)
+                && !library.isTrendingIgnored(repo.fullName)
+                && !library.containsRepo(fullName: repo.fullName)
+        }
+        list = list.filter { repo in
+            let topics = Set((repo.topics ?? []).map { $0.lowercased() })
+            if !topics.isDisjoint(with: interests.blockedTopics) { return false }
+            if let lang = repo.language?.lowercased(), interests.blockedLanguages.contains(lang) { return false }
+            return true
+        }
+        if context.onlyIPA {
+            list = await GitHubRepoSearchClient.withIPAOnly(list)
+        }
+        list.sort { $0.stars > $1.stars }
+        if list.isEmpty {
+            return try await GitHubTrendingFeedProvider().fetchBatch(context: context, page: page, excluding: excluding)
+        }
+        return list
+    }
+}
+
 @MainActor
 final class TrendingStore {
     static let shared = TrendingStore()
@@ -1939,42 +2123,39 @@ final class TrendingStore {
         }
     }
 
-    func cached(period: TrendingPeriod, language: String?,
-                spokenLanguage: TrendingSpokenLanguage?, onlyIPA: Bool) -> [GitHubRepoSummary]? {
-        guard let entry = cache[cacheKey(period, language, spokenLanguage, onlyIPA)],
+    var cacheSizeBytes: Int {
+        UserDefaults.standard.data(forKey: key)?.count ?? 0
+    }
+
+    func cached(context: TrendingContext) -> [GitHubRepoSummary]? {
+        guard let entry = cache[cacheKey(context)],
               Calendar.current.isDate(entry.fetchedAt, inSameDayAs: Date()) else { return nil }
         return entry.repos
     }
 
-    func fetch(period: TrendingPeriod, language: String?,
-               spokenLanguage: TrendingSpokenLanguage?, onlyIPA: Bool) async throws -> [GitHubRepoSummary] {
-        let key = cacheKey(period, language, spokenLanguage, onlyIPA)
-        if let entry = cache[key], Calendar.current.isDate(entry.fetchedAt, inSameDayAs: Date()) {
-            return entry.repos
+    func fetch(context: TrendingContext, algorithm: TrendingAlgorithm) async throws -> [GitHubRepoSummary] {
+        if algorithm == .githubTrending {
+            if let cached = cached(context: context) { return cached }
+            let repos = try await GitHubTrendingFeedProvider().fetchBatch(context: context, page: 1, excluding: [])
+            cache[cacheKey(context)] = Entry(repos: repos, fetchedAt: Date())
+            if let data = try? JSONEncoder().encode(cache) {
+                UserDefaults.standard.set(data, forKey: key)
+            }
+            Logger.shared.log("Trending: \(context.period.rawValue) \(context.language ?? "all") \(context.spokenLanguage?.code ?? "any") ipa=\(context.onlyIPA) -> \(repos.count)")
+            return repos
         }
-        let repos: [GitHubRepoSummary]
-        if onlyIPA {
-            repos = try await GitHubRepoSearchClient.ipaTrending(period: period, language: language, page: 1)
-            Logger.shared.log("Trending ipa: \(period.rawValue) \(language ?? "all") -> \(repos.count)")
-        } else {
-            repos = try await GitHubTrendingClient.fetch(period: period, language: language,
-                                                         spokenLanguage: spokenLanguage)
-        }
-        cache[key] = Entry(repos: repos, fetchedAt: Date())
-        if let data = try? JSONEncoder().encode(cache) {
-            UserDefaults.standard.set(data, forKey: self.key)
-        }
+        let repos = try await PersonalizedTrendingFeedProvider().fetchBatch(context: context, page: 1, excluding: [])
+        Logger.shared.log("Trending personal: \(context.period.rawValue) -> \(repos.count)")
         return repos
     }
 
-    /// Next batches for the horizontal carousel. Trending page itself has no pagination, so later
-    /// batches come from GitHub search (created in the period, sorted by stars).
-    func fetchMore(period: TrendingPeriod, language: String?,
-                   onlyIPA: Bool, page: Int) async throws -> [GitHubRepoSummary] {
-        if onlyIPA {
-            return try await GitHubRepoSearchClient.ipaTrending(period: period, language: language, page: page)
-        }
-        return try await GitHubRepoSearchClient.trendingPage(period: period, language: language, page: page)
+    func fetchMore(context: TrendingContext, algorithm: TrendingAlgorithm,
+                   page: Int, excluding: Set<String>) async throws -> [GitHubRepoSummary] {
+        let provider: TrendingFeedProvider = algorithm == .githubTrending
+            ? GitHubTrendingFeedProvider() : PersonalizedTrendingFeedProvider()
+        let repos = try await provider.fetchBatch(context: context, page: page, excluding: excluding)
+        Logger.shared.log("Trending more(\(algorithm.rawValue)): page \(page) -> \(repos.count)")
+        return repos
     }
 
     func clear() {
@@ -1982,194 +2163,340 @@ final class TrendingStore {
         UserDefaults.standard.removeObject(forKey: key)
     }
 
-    private func cacheKey(_ period: TrendingPeriod, _ language: String?,
-                          _ spokenLanguage: TrendingSpokenLanguage?, _ onlyIPA: Bool) -> String {
-        "\(period.rawValue)|\(language ?? "all")|\(spokenLanguage?.code ?? "any")|\(onlyIPA ? "ipa" : "all")"
+    private func cacheKey(_ context: TrendingContext) -> String {
+        "\(context.period.rawValue)|\(context.language ?? "all")|\(context.spokenLanguage?.code ?? "any")|\(context.onlyIPA ? "ipa" : "all")"
     }
 }
 
 struct TrendingView: View {
     var onlyIPA: Bool = false
     let onOpen: (GitHubRepoSummary) -> Void
+    @AppStorage("kTrendingAlgorithm") private var algorithmRaw = TrendingAlgorithm.githubTrending.rawValue
+    @ObservedObject private var library = RepoLibraryStore.shared
+
     @State private var period: TrendingPeriod = .today
     @State private var language: String? = nil
     @State private var spokenLanguage: TrendingSpokenLanguage? = nil
     @State private var repos: [GitHubRepoSummary] = []
+    @State private var page = 0
     @State private var loading = false
+    @State private var loadingMore = false
     @State private var errorText: String? = nil
     @State private var loadTask: Task<Void, Never>? = nil
-    @State private var loadingMore = false
-    @State private var hasMore = true
-    @State private var nextPage = 1
-    @State private var loadMoreTask: Task<Void, Never>? = nil
+    @State private var nextProviderPage = 1
+    @State private var buffer: [GitHubRepoSummary] = []
+    @State private var seenThisSession: Set<String> = []
+    @State private var viewed: Set<String> = []
+    @State private var addedThisRound: Set<String> = []
+    @State private var ignoredThisRound: Set<String> = []
+    @State private var noMore = false
 
+    private let pageSize = 10
     private static let languages = ["Swift", "Objective-C", "Kotlin", "Java", "JavaScript",
                                     "TypeScript", "Python", "Go", "Rust", "C", "C++", "C#"]
 
+    private var algorithm: TrendingAlgorithm {
+        TrendingAlgorithm(rawValue: algorithmRaw) ?? .githubTrending
+    }
+
+    private var context: TrendingContext {
+        TrendingContext(period: period, language: language, spokenLanguage: spokenLanguage, onlyIPA: onlyIPA)
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Text(L10n.t("热门推荐", "Trending"))
-                    .font(.headline)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                Menu {
-                    Button {
-                        language = nil
-                        reload()
-                    } label: {
-                        Text(L10n.t("全部语言", "All languages"))
-                    }
-                    ForEach(Self.languages, id: \.self) { lang in
-                        Button {
-                            language = lang
-                            reload()
-                        } label: {
-                            Text(lang)
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 3) {
-                        Text(language ?? L10n.t("全部语言", "All languages"))
-                            .font(.subheadline)
-                            .lineLimit(1)
-                        Image(systemName: "chevron.down")
-                            .font(.caption2)
-                    }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(Capsule().fill(Color(uiColor: .tertiarySystemFill)))
-                }
-                Menu {
-                    Button {
-                        spokenLanguage = nil
-                        reload()
-                    } label: {
-                        Text(L10n.t("不限", "Any"))
-                    }
-                    ForEach(TrendingSpokenLanguage.all) { lang in
-                        Button(lang.name) {
-                            spokenLanguage = lang
-                            reload()
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 3) {
-                        Text(spokenLanguage?.name ?? L10n.t("交流语言", "Language"))
-                            .font(.subheadline)
-                            .lineLimit(1)
-                        Image(systemName: "chevron.down")
-                            .font(.caption2)
-                    }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(Capsule().fill(Color(uiColor: .tertiarySystemFill)))
-                }
-            }
-            .padding(.horizontal)
-
-            Picker("", selection: $period) {
-                ForEach(TrendingPeriod.allCases) { option in
-                    Text(option.title).tag(option)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .padding(.horizontal)
-            .onChange(of: period) { _ in reload() }
-
-            if loading && repos.isEmpty {
-                HStack {
-                    Spacer()
-                    ProgressView()
-                    Spacer()
-                }
-                .padding(.vertical, 28)
-            } else if let errorText {
-                VStack(spacing: 8) {
-                    Text(errorText)
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal)
-                    Button(L10n.t("重试", "Retry")) { reload() }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 16)
-            } else if repos.isEmpty {
-                Text(L10n.t("没有找到热门仓库", "No trending repos found"))
-                    .font(.footnote)
-                    .foregroundColor(.secondary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 16)
-            } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 12) {
-                        ForEach(repos) { repo in
-                            Button {
-                                onOpen(repo)
-                            } label: {
-                                TrendingCard(repo: repo)
-                            }
-                            .buttonStyle(.plain)
-                            .onAppear {
-                                if repo.id == repos.last?.id { loadMore() }
-                            }
-                        }
-                        if loadingMore {
-                            ProgressView()
-                                .frame(width: 80, height: 150)
-                        }
-                    }
-                    .padding(.horizontal)
-                    .padding(.vertical, 2)
-                }
-            }
+        VStack(alignment: .leading, spacing: 8) {
+            header
+            periodPicker
+            content
         }
         .padding(.top, 4)
         .onAppear { reload() }
         .onChange(of: onlyIPA) { _ in reload() }
+        .onChange(of: algorithmRaw) { _ in reload() }
+        .onChange(of: page) { newPage in markViewed(newPage) }
         .onDisappear {
             loadTask?.cancel()
-            loadMoreTask?.cancel()
-            loadingMore = false
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 6) {
+            Text(L10n.t("热门推荐", "Trending"))
+                .font(.headline)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            Menu {
+                Button {
+                    language = nil
+                    reload()
+                } label: {
+                    Text(L10n.t("全部语言", "All languages"))
+                }
+                ForEach(Self.languages, id: \.self) { lang in
+                    Button {
+                        language = lang
+                        reload()
+                    } label: {
+                        Text(lang)
+                    }
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Text(language ?? L10n.t("全部语言", "All languages"))
+                        .font(.subheadline)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.caption2)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(Color(uiColor: .tertiarySystemFill)))
+            }
+            Menu {
+                Button {
+                    spokenLanguage = nil
+                    reload()
+                } label: {
+                    Text(L10n.t("不限", "Any"))
+                }
+                ForEach(TrendingSpokenLanguage.all) { lang in
+                    Button(lang.name) {
+                        spokenLanguage = lang
+                        reload()
+                    }
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Text(spokenLanguage?.name ?? L10n.t("交流语言", "Language"))
+                        .font(.subheadline)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.caption2)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(Color(uiColor: .tertiarySystemFill)))
+            }
+        }
+        .padding(.horizontal)
+    }
+
+    private var periodPicker: some View {
+        Picker("", selection: $period) {
+            ForEach(TrendingPeriod.allCases) { option in
+                Text(option.title).tag(option)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .padding(.horizontal)
+        .onChange(of: period) { _ in reload() }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if loading && repos.isEmpty {
+            HStack {
+                Spacer()
+                ProgressView()
+                Spacer()
+            }
+            .padding(.vertical, 40)
+        } else if let errorText {
+            VStack(spacing: 8) {
+                Text(errorText)
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal)
+                Button(L10n.t("重试", "Retry")) { reload() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 24)
+        } else if repos.isEmpty {
+            Text(L10n.t("没有找到热门仓库", "No trending repos found"))
+                .font(.footnote)
+                .foregroundColor(.secondary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 24)
+        } else {
+            carousel
+        }
+    }
+
+    private var carousel: some View {
+        VStack(spacing: 8) {
+            ZStack {
+                TabView(selection: $page) {
+                    ForEach(Array(repos.enumerated()), id: \.element.id) { index, repo in
+                        TrendingCard(repo: repo,
+                                     isAdded: isAdded(repo),
+                                     isIgnored: isIgnored(repo),
+                                     onOpen: { onOpen(repo) },
+                                     onAdd: { add(repo) },
+                                     onIgnore: { ignore(repo) })
+                            .padding(.horizontal, 34)
+                            .tag(index)
+                    }
+                    TrendingRoundSummaryCard(viewed: viewed.count,
+                                             added: addedThisRound.count,
+                                             ignored: ignoredThisRound.count,
+                                             onDone: { finishRound() },
+                                             onContinue: { continueRound() })
+                        .padding(.horizontal, 34)
+                        .tag(repos.count)
+                }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                .frame(height: 342)
+
+                HStack {
+                    arrowButton("chevron.left", enabled: page > 0) {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            page = max(0, page - 1)
+                        }
+                    }
+                    Spacer()
+                    arrowButton("chevron.right", enabled: page < repos.count) {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            page = min(repos.count, page + 1)
+                        }
+                    }
+                }
+                .padding(.horizontal, 6)
+            }
+            HStack(spacing: 6) {
+                ForEach(0..<repos.count, id: \.self) { index in
+                    Circle()
+                        .fill(index == page ? Color.primary : Color.primary.opacity(0.22))
+                        .frame(width: 6, height: 6)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.bottom, 2)
+            if loadingMore {
+                ProgressView()
+                    .controlSize(.small)
+            }
+        }
+    }
+
+    private func arrowButton(_ systemName: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.headline)
+                .frame(width: 34, height: 34)
+                .background(Circle().fill(Color(uiColor: .secondarySystemBackground)))
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.25)
+    }
+
+    private func isAdded(_ repo: GitHubRepoSummary) -> Bool {
+        addedThisRound.contains(repo.fullName) || library.containsRepo(fullName: repo.fullName)
+    }
+
+    private func isIgnored(_ repo: GitHubRepoSummary) -> Bool {
+        ignoredThisRound.contains(repo.fullName) || library.isTrendingIgnored(repo.fullName)
+    }
+
+    @MainActor
+    private func add(_ repo: GitHubRepoSummary) {
+        if !library.containsRepo(fullName: repo.fullName) {
+            library.addMine(repo.record)
+        }
+        addedThisRound.insert(repo.fullName)
+    }
+
+    @MainActor
+    private func ignore(_ repo: GitHubRepoSummary) {
+        library.ignoreTrending(repo.record)
+        ignoredThisRound.insert(repo.fullName)
+    }
+
+    @MainActor
+    private func markViewed(_ newPage: Int) {
+        if newPage < repos.count {
+            viewed.insert(repos[newPage].fullName)
         }
     }
 
     @MainActor
-    private func resetPaging() {
-        loadMoreTask?.cancel()
-        loadingMore = false
-        nextPage = onlyIPA ? 2 : 1
-        // GitHub's Trending page (used when a spoken language is selected) has no pagination.
-        hasMore = spokenLanguage == nil
+    private func resetRoundStats() {
+        viewed = []
+        addedThisRound = []
+        ignoredThisRound = []
+    }
+
+    @MainActor
+    private func popNextFromBuffer() -> GitHubRepoSummary? {
+        while !buffer.isEmpty {
+            let repo = buffer.removeFirst()
+            if seenThisSession.contains(repo.fullName) { continue }
+            if library.isTrendingIgnored(repo.fullName) { continue }
+            if library.containsRepo(fullName: repo.fullName) { continue }
+            seenThisSession.insert(repo.fullName)
+            return repo
+        }
+        return nil
+    }
+
+    @MainActor
+    private func fillRound(target: Int) async {
+        while repos.count < target, let next = popNextFromBuffer() {
+            repos.append(next)
+        }
+        var attempts = 0
+        while repos.count < target, attempts < 4, !noMore {
+            attempts += 1
+            loadingMore = true
+            let ctx = context
+            let algo = algorithm
+            let excluded = seenThisSession
+            let pageToFetch = nextProviderPage
+            nextProviderPage += 1
+            do {
+                let batch = try await TrendingStore.shared.fetchMore(context: ctx, algorithm: algo,
+                                                                     page: pageToFetch, excluding: excluded)
+                if batch.isEmpty { noMore = true }
+                buffer.append(contentsOf: batch)
+            } catch {
+                noMore = true
+            }
+            while repos.count < target, let next = popNextFromBuffer() {
+                repos.append(next)
+            }
+            loadingMore = false
+        }
+        if nextProviderPage > 20 { noMore = true }
     }
 
     @MainActor
     private func reload() {
         loadTask?.cancel()
-        resetPaging()
-        if let cached = TrendingStore.shared.cached(period: period, language: language,
-                                                     spokenLanguage: spokenLanguage,
-                                                     onlyIPA: onlyIPA) {
-            repos = cached
-            errorText = nil
-            loading = false
-            return
-        }
-        loading = true
-        errorText = nil
         loadTask = Task {
+            loading = true
+            loadingMore = false
+            errorText = nil
+            repos = []
+            buffer = []
+            page = 0
+            nextProviderPage = 1
+            seenThisSession = []
+            noMore = false
+            resetRoundStats()
+            let ctx = context
+            let algo = algorithm
             do {
-                let list = try await TrendingStore.shared.fetch(period: period, language: language,
-                                                                spokenLanguage: spokenLanguage,
-                                                                onlyIPA: onlyIPA)
-                guard !Task.isCancelled else { return }
-                repos = list
+                let initial = try await TrendingStore.shared.fetch(context: ctx, algorithm: algo)
+                guard !Task.isCancelled else { loading = false; return }
+                buffer = initial
+                await fillRound(target: pageSize)
+                if let first = repos.first { viewed.insert(first.fullName) }
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled else { loading = false; return }
                 errorText = error.localizedDescription
             }
             loading = false
@@ -2177,39 +2504,29 @@ struct TrendingView: View {
     }
 
     @MainActor
-    private func loadMore() {
-        guard hasMore, !loadingMore, !loading, spokenLanguage == nil else { return }
-        loadingMore = true
-        let startPage = nextPage
-        let seen = Set(repos.map(\.fullName))
-        loadMoreTask = Task {
-            var added: [GitHubRepoSummary] = []
-            var names = seen
-            var page = startPage
-            var attempts = 0
-            while added.isEmpty && attempts < 3 && page <= 10 {
-                if let batch = try? await TrendingStore.shared.fetchMore(period: period, language: language,
-                                                                         onlyIPA: onlyIPA, page: page) {
-                    Logger.shared.log("Trending more: \(period.rawValue) page \(page) -> \(batch.count)")
-                    for item in batch where !names.contains(item.fullName) {
-                        names.insert(item.fullName)
-                        added.append(item)
-                    }
-                }
-                page += 1
-                attempts += 1
-            }
-            guard !Task.isCancelled else {
-                loadingMore = false
-                return
-            }
-            if added.isEmpty {
-                hasMore = false
-            } else {
-                repos.append(contentsOf: added)
-                nextPage = page
-                if page > 10 { hasMore = false }
-            }
+    private func finishRound() {
+        repos = repos.filter { !addedThisRound.contains($0.fullName) && !ignoredThisRound.contains($0.fullName) }
+        resetRoundStats()
+        page = 0
+        loadTask?.cancel()
+        loadTask = Task {
+            loadingMore = true
+            await fillRound(target: pageSize)
+            if let first = repos.first { viewed.insert(first.fullName) }
+            loadingMore = false
+        }
+    }
+
+    @MainActor
+    private func continueRound() {
+        repos = []
+        resetRoundStats()
+        page = 0
+        loadTask?.cancel()
+        loadTask = Task {
+            loadingMore = true
+            await fillRound(target: pageSize)
+            if let first = repos.first { viewed.insert(first.fullName) }
             loadingMore = false
         }
     }
@@ -2217,47 +2534,190 @@ struct TrendingView: View {
 
 struct TrendingCard: View {
     let repo: GitHubRepoSummary
+    let isAdded: Bool
+    let isIgnored: Bool
+    let onOpen: () -> Void
+    let onAdd: () -> Void
+    let onIgnore: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                CachedImage(urlString: repo.owner.avatarURL ?? "https://github.com/\(repo.owner.login).png?size=200") {
-                    Image(systemName: "shippingbox").foregroundColor(.secondary)
-                }
-                .frame(width: 40, height: 40)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(repo.name).font(.headline).lineLimit(1)
-                    Text(repo.owner.login).font(.caption).foregroundColor(.secondary).lineLimit(1)
-                }
-                Spacer(minLength: 0)
+        HStack(alignment: .top, spacing: 10) {
+            Button(action: onOpen) {
+                leftColumn
             }
+            .buttonStyle(.plain)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Button(action: onOpen) {
+                    statsColumn
+                }
+                .buttonStyle(.plain)
+                Spacer(minLength: 0)
+                Button(action: onAdd) {
+                    Text(isAdded ? L10n.t("已加入", "Added") : L10n.t("添加仓库", "Add repo"))
+                        .font(.caption2.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 7)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(isAdded ? Color.gray : Color.green)
+                .disabled(isAdded)
+                Button(action: onIgnore) {
+                    Text(isIgnored ? L10n.t("已忽略", "Ignored") : L10n.t("忽略仓库", "Ignore"))
+                        .font(.caption2.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 7)
+                }
+                .buttonStyle(.bordered)
+                .disabled(isIgnored)
+            }
+            .frame(width: 102)
+        }
+        .padding(12)
+        .frame(height: 330, alignment: .topLeading)
+        .frame(maxWidth: .infinity)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(Color(uiColor: .secondarySystemBackground))
+        )
+    }
+
+    private var leftColumn: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            CachedImage(urlString: repo.owner.avatarURL ?? "https://github.com/\(repo.owner.login).png?size=200") {
+                Image(systemName: "shippingbox").foregroundColor(.secondary)
+            }
+            .frame(width: 58, height: 58)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            Text(repo.name)
+                .font(.headline)
+                .foregroundColor(.primary)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
             if let description = repo.description, !description.isEmpty {
                 Text(description)
                     .font(.caption)
                     .foregroundColor(.secondary)
+                    .lineLimit(5)
+                    .multilineTextAlignment(.leading)
+            }
+            Text("@\(repo.owner.login)")
+                .font(.caption2)
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+            Text(repo.fullName)
+                .font(.caption2)
+                .foregroundColor(.secondary)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+            Spacer(minLength: 0)
+            if let language = repo.language, !language.isEmpty {
+                Text(language)
+                    .font(.caption2.weight(.medium))
+                    .foregroundColor(.secondary)
+            }
+            if let updatedAt = repo.updatedAt, updatedAt.count >= 10 {
+                Text(L10n.t("更新于 \(String(updatedAt.prefix(10)))", "Updated \(String(updatedAt.prefix(10)))"))
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .contentShape(Rectangle())
+    }
+
+    private var statsColumn: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            statRow(icon: "star.fill", value: "\(repo.stars)")
+            if let forks = repo.forks {
+                statRow(icon: "tuningfork", value: "\(forks)")
+            }
+            if let issues = repo.openIssues {
+                statRow(icon: "exclamationmark.bubble", value: "\(issues)")
+            }
+            if let topics = repo.topics, !topics.isEmpty {
+                Text(topics.prefix(3).map { "#\($0)" }.joined(separator: " "))
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
                     .lineLimit(3)
                     .multilineTextAlignment(.leading)
             }
-            Spacer(minLength: 0)
-            HStack(spacing: 8) {
-                Label("\(repo.stars)", systemImage: "star")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-                if let topic = repo.topics?.first {
-                    Text("#\(topic)")
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func statRow(icon: String, value: String) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.caption2)
+                .foregroundColor(.secondary)
+            Text(value)
+                .font(.caption2)
+                .foregroundColor(.primary)
+        }
+    }
+}
+
+struct TrendingRoundSummaryCard: View {
+    let viewed: Int
+    let added: Int
+    let ignored: Int
+    let onDone: () -> Void
+    let onContinue: () -> Void
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Spacer(minLength: 4)
+            Text(L10n.t("本轮推荐到此结束", "That's the end of this round"))
+                .font(.title3.weight(.bold))
+            Text(L10n.t("本轮推荐统计数据总览", "This round's stats"))
+                .font(.caption)
+                .foregroundColor(.secondary)
+            HStack(spacing: 0) {
+                stat(L10n.t("已查看仓库", "Repos viewed"), viewed)
+                Divider().frame(height: 40)
+                stat(L10n.t("已加入仓库", "Repos added"), added)
+                Divider().frame(height: 40)
+                stat(L10n.t("已忽略仓库", "Repos ignored"), ignored)
+            }
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color(uiColor: .secondarySystemBackground))
+            )
+            Text(L10n.t("完成：保留本轮未加入的仓库，并补上新推荐；继续：直接刷新一批新的推荐。",
+                        "Done: keep repos you did not add and top up with new ones; Continue: load a fresh batch."))
+                .font(.caption2)
+                .foregroundColor(.secondary)
+                .multilineTextAlignment(.center)
+            Spacer(minLength: 4)
+            HStack(spacing: 10) {
+                Button(L10n.t("完成", "Done"), action: onDone)
+                    .buttonStyle(.bordered)
+                    .frame(maxWidth: .infinity)
+                Button(L10n.t("继续", "Continue"), action: onContinue)
+                    .buttonStyle(.borderedProminent)
+                    .frame(maxWidth: .infinity)
             }
         }
-        .padding(12)
-        .frame(width: 250, height: 150, alignment: .topLeading)
+        .padding(14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .fill(Color(uiColor: .secondarySystemBackground))
         )
+    }
+
+    private func stat(_ title: String, _ value: Int) -> some View {
+        VStack(spacing: 4) {
+            Text(title)
+                .font(.caption2)
+                .foregroundColor(.secondary)
+            Text("\(value)")
+                .font(.title2.weight(.bold))
+        }
+        .frame(maxWidth: .infinity)
     }
 }

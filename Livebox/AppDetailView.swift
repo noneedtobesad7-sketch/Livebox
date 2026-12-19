@@ -177,7 +177,7 @@ struct VersionRow: View {
         HStack(alignment: .center) {
             VStack(alignment: .leading) {
                 HStack {
-                    Text("Version \(app.version)")
+                    Text(L10n.t("版本 \(app.version)", "Version \(app.version)"))
                         .fontWeight(.semibold)
                     
                     if let repo = app.sourceRepoName {

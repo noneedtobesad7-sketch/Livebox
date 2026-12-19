@@ -1611,6 +1611,8 @@ struct SettingsView: View {
     @AppStorage("kGitHubToken") private var gitHubToken = ""
     @AppStorage("kAppLanguage") private var appLanguage = "system"
     @AppStorage("kAppTheme") private var appTheme = "system"
+    @AppStorage("kTrendingAlgorithm") private var trendingAlgorithmRaw = TrendingAlgorithm.githubTrending.rawValue
+    @ObservedObject private var repoLibrary = RepoLibraryStore.shared
     @ObservedObject var github = GitHubSourceCenter.shared
     @ObservedObject var provenance = GitHubProvenanceStore.shared
     @ObservedObject private var selfUpdate = SelfUpdateCenter.shared
@@ -1672,6 +1674,8 @@ struct SettingsView: View {
                 runtimeSection
                     .listRowBackground(Color(uiColor: .secondarySystemBackground))
                 repoSection
+                    .listRowBackground(Color(uiColor: .secondarySystemBackground))
+                trendingSection
                     .listRowBackground(Color(uiColor: .secondarySystemBackground))
                 storeSection
                     .listRowBackground(Color(uiColor: .secondarySystemBackground))
@@ -1882,6 +1886,22 @@ struct SettingsView: View {
         case "zh-Hans": return L10n.t("简体中文", "Simplified Chinese")
         case "en": return "English"
         default: return TranslationTarget.identifier
+        }
+    }
+
+    @ViewBuilder private var trendingSection: some View {
+        Section(L10n.t("热门推荐", "Trending")) {
+            Picker(L10n.t("推荐算法", "Recommendation algorithm"), selection: $trendingAlgorithmRaw) {
+                ForEach(TrendingAlgorithm.allCases) { option in
+                    Text(option.title).tag(option.rawValue)
+                }
+            }
+            if !repoLibrary.ignoredTrendingRepos.isEmpty {
+                Button(L10n.t("恢复已忽略的推荐仓库（\(repoLibrary.ignoredTrendingRepos.count)）",
+                              "Restore ignored trending repos (\(repoLibrary.ignoredTrendingRepos.count))")) {
+                    repoLibrary.clearIgnoredTrending()
+                }
+            }
         }
     }
 
@@ -3346,7 +3366,9 @@ struct SourceCandidateRow: View {
                     .foregroundColor(.blue)
                     .lineLimit(1)
                 if let version = candidate.latestVersion {
-                    Text("Latest v\(version)" + (candidate.latestIsPrerelease ? " · pre-release" : ""))
+                    Text(candidate.latestIsPrerelease
+                         ? L10n.t("最新 v\(version) · 预发行版", "Latest v\(version) · pre-release")
+                         : L10n.t("最新 v\(version)", "Latest v\(version)"))
                         .font(.caption2)
                         .foregroundColor(.secondary)
                 } else {
@@ -3428,7 +3450,7 @@ struct ManualSourceSheet: View {
                             .keyboardType(.URL)
 
                         if let ref = parsedRef {
-                            Text("Detected \(ref.slug)")
+                            Text(L10n.t("已识别 \(ref.slug)", "Detected \(ref.slug)"))
                                 .font(.caption)
                                 .foregroundColor(.green)
                         } else if !link.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -3452,7 +3474,9 @@ struct ManualSourceSheet: View {
                                 .foregroundColor(.orange)
                                 .fixedSize(horizontal: false, vertical: true)
                         } else if let preview {
-                            Text("Latest v\(preview.version)" + (preview.isPrerelease ? " · pre-release" : ""))
+                            Text(preview.isPrerelease
+                                 ? L10n.t("最新 v\(preview.version) · 预发行版", "Latest v\(preview.version) · pre-release")
+                                 : L10n.t("最新 v\(preview.version)", "Latest v\(preview.version)"))
                                 .font(.subheadline)
                             if let assetName = preview.assetName {
                                 Text(assetName)
@@ -3472,7 +3496,8 @@ struct ManualSourceSheet: View {
                     }
 
                     Section {
-                        Text("Updates for \(app.name) will only be checked against this GitHub repository, and you won't be asked again.")
+                        Text(L10n.t("\(app.name) 的更新将只检查这个 GitHub 仓库，之后不会再询问。",
+                                    "Updates for \(app.name) will only be checked against this GitHub repository, and you won't be asked again."))
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }

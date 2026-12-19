@@ -56,7 +56,9 @@ Livebox itself is a guest running inside LiveContainer, so the UI and the instal
 - "My repos" rows: swipe right to Bind / Unbind, swipe left to Add / Remove tags, long press to Remove repo; bound repos show "Bound"
 - Tags = the 6 fixed tags (matched against repo topics) + your own tags; they filter "My repos" only and do not affect search
 - Downloads and installs from Repos/Store do **not** automatically write a binding or "My repos" entry; binding is always a manual action
-- **Trending**: when no app list is shown (empty search / empty My repos) GitHub trending cards are shown, filterable by Today / This week / This month, programming language and spoken language (Chinese, English, Japanese, ...); results are cached per day and tapping a card opens the repo detail; with "Only ipa" on it searches ipa-related repos and keeps only those with an `.ipa` asset in their releases (spoken language filter is not applied in this mode); scrolling to the right end loads another batch (up to 10 batches; with a spoken language selected GitHub's Trending page has no pagination, so only the first screen is shown). Hidden while an app list is visible
+- **Trending**: when no app list is shown (empty search / empty My repos) a recommendation carousel is shown: one card at a time, left/right arrow buttons or swipe to switch, 10 dots below; the card's left side has icon, name, description, author, repo name, language and updated date, the right side has Star / fork / open-issue counts and topics, with Add repo / Ignore repo buttons at the bottom right (Add = add to My repos; Ignore = never recommend again, can be restored in Settings › Trending); tapping the card opens the repo detail
+- After the 10th recommendation is a "That's the end of this round" stats card (repos viewed / added / ignored): Done keeps the repos you did not add and tops up to 10 with new ones; Continue loads a fresh batch of 10
+- Recommendation algorithms (switch in Settings › Trending): **GitHub Trending** — Today / This week / This month + programming language + spoken language (Chinese, English, Japanese, ...), parsed from GitHub's Trending page and cached per day; with "Only ipa" it searches ipa-related repos and keeps only those with an `.ipa` asset in their releases (spoken filter not applied); with a spoken language selected only the Trending first screen is shown, otherwise later batches come from GitHub search pagination; **For You** — uses topics/languages of My repos and added repos as positive signals and of ignored repos as negative signals, falling back to GitHub Trending when there are no signals
 - Top-right **Add** sheet defaults to "My repos" and also offers My sources / My bindings / My external links; the four tabs are rounded segmented buttons (the selected tab widens to show its full title). My repos: one repo link or `owner/repo` per line; My sources: one source URL per line; My bindings: binding JSON; My external links: name + URL
 - Settings › Manage sources can hide repos/links (show switch), enable/disable source files (source switch) and show/hide bound apps (binding switch); the "My repos" list hides hidden repos
 
@@ -102,10 +104,11 @@ Livebox itself is a guest running inside LiveContainer, so the UI and the instal
 - **GitHub Token**: save / verify / delete; no automatic check on entering Settings, verify manually
 - **Repos**: translation status (with the reason when disabled)
 - **IPA Sources**: manage sources (My repos / My sources / My bindings / My external links; every row has a green switch meaning show/hide, enable/disable source, show/hide bound app respectively), source sort, automatic refresh
+- **Trending**: recommendation algorithm (GitHub Trending / For You), restore ignored trending repos
 - **App**: backup and snapshot settings
 - **Livebox status**: multitask status; **Experimental file-level install & update** switch (cannot be enabled while multitask is on)
 - **Cache**: shows the current cache size and clears it (icons, translations, web/URL requests, source-scan/release results, trending cache, WebView cache, temp folders; downloads, backups and logs are untouched)
-- **Data restore**: export / import my repos, sources, bindings and external links (JSON; my repos / my sources / my external links also accept one repo link or URL per line; legacy external-link JSON is accepted; exports include hidden states and pending bindings)
+- **Data restore**: export / import my repos, sources, bindings and external links (JSON; my repos / my sources / my external links also accept one repo link or URL per line; legacy external-link JSON is accepted; exports include hidden/ignored states and pending bindings)
 - **Logs**: toggle, size, view, export, clear
 - **About**: check for self-updates (checked automatically on launch; a new build can be queued as a download task), reset default sources, one-tap reset (clears sources, repos, bindings, token, folders and settings; keeps downloaded ipas, backups and snapshots)
 
@@ -272,6 +275,7 @@ Settings › Logs › Export log and send `app.log` (home path is replaced with 
 | **2.8.8 – 2.9.0** | Repos tab reset and absolute top, icon search/clear buttons, four green switches in Manage sources, segmented Add sheet defaulting to My repos, show/hide for repos/links/bindings, pending bindings in Manage sources and swipe unbind, Repos trending (today/week/month + programming and spoken language via GitHub Trending), line-based data restore, cache clearing completeness |
 | **2.9.1** | Green show switch for pending bindings (uninstalled bound apps); README updated |
 | **2.9.2 – 2.9.3** | Trending Only-ipa switches to ipa search and release checks, infinite carousel batches, white page with grey row cards for Downloads/Settings in light mode |
+| **2.9.4** | Trending becomes a single-card carousel (arrows/swipe/dots, add & ignore repo, round summary with Done/Continue), For You algorithm and settings section, ignored repos persisted and restorable, trending cache counted in cache size, a few hardcoded English strings localized |
 
 Full notes: [Releases](https://github.com/noneedtobesad7-sketch/Livebox/releases).
 

@@ -24,6 +24,7 @@ final class CacheManager: ObservableObject {
         total += fileSize(TranslationCache.shared.cacheFileURL)
         total += directorySize(cachesDirectory)
         total += Int64(URLCache.shared.currentMemoryUsage)
+        total += Int64(TrendingStore.shared.cacheSizeBytes)
         for item in tempCandidates() {
             total += directorySize(item)
         }
